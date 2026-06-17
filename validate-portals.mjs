@@ -125,6 +125,14 @@ export async function validatePortalsConfig(config, { providerIds = new Set() } 
       validateKeywordList(config.location_filter.always_allow, 'location_filter.always_allow', errors);
       validateKeywordList(config.location_filter.allow, 'location_filter.allow', errors);
       validateKeywordList(config.location_filter.block, 'location_filter.block', errors);
+      if (config.location_filter.exception_allow !== undefined) {
+        if (!isObject(config.location_filter.exception_allow)) {
+          add(errors, 'location_filter.exception_allow', 'location_filter.exception_allow must be an object');
+        } else {
+          validateKeywordList(config.location_filter.exception_allow.locations, 'location_filter.exception_allow.locations', errors);
+          validateKeywordList(config.location_filter.exception_allow.title_any, 'location_filter.exception_allow.title_any', errors);
+        }
+      }
     }
   }
 

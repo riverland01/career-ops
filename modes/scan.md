@@ -25,6 +25,7 @@ Read `portals.yml` which contains:
 - `tracked_companies`: Specific companies with `careers_url` for direct navigation
 - `tracked_companies[].parser`: Optional local parser for SSR pages or stable HTML
 - `title_filter`: Keywords (positive/negative/seniority_boost) for filtering job titles
+- `location_filter`: Optional geography filter. `always_allow` wins first, `block` rejects next, `exception_allow` can rescue blocked locations when both location and title match, and `allow` is the final positive list.
 
 ## Discovery Strategy (4 Levels)
 
@@ -217,7 +218,9 @@ Levels are additive — they are executed in order, and results are merged and d
 6b. **Filter by Location (Optional)** using `location_filter` from `portals.yml`:
    - If the `location_filter` block is absent, all locations pass (default behavior).
    - Empty location on a posting → passes (do not penalize missing data).
-   - Any keyword from `block` present → reject (precedes allow).
+   - Any keyword from `always_allow` present → pass (precedes block; intended for the user's home/target region).
+   - Any keyword from `block` present → reject (precedes allow), unless `exception_allow` matches.
+   - `exception_allow.locations` + `exception_allow.title_any` can rescue a blocked geography only when both the location and the job title match. Use this for rare "normally blocked location, but exceptional-fit senior role" cases.
    - Empty `allow` → passes (already cleared block).
    - Non-empty `allow` → must match at least one keyword.
    - All matches are case-insensitive substring matches.

@@ -165,12 +165,21 @@ export function buildLocationFilter(locationFilter) {
   const alwaysAllow = normalizeKeywordList(locationFilter.always_allow);
   const allow = normalizeKeywordList(locationFilter.allow);
   const block = normalizeKeywordList(locationFilter.block);
+  const exceptionLocations = normalizeKeywordList(locationFilter.exception_allow?.locations);
+  const exceptionTitles = normalizeKeywordList(locationFilter.exception_allow?.title_any);
 
-  return (location) => {
+  function matchesException(lowerLocation, job) {
+    if (exceptionLocations.length === 0 || exceptionTitles.length === 0) return false;
+    if (!exceptionLocations.some(k => lowerLocation.includes(k))) return false;
+    const lowerTitle = typeof job?.title === 'string' ? job.title.toLowerCase() : '';
+    return exceptionTitles.some(k => lowerTitle.includes(k));
+  }
+
+  return (location, job = null) => {
     if (typeof location !== 'string' || location.trim() === '') return true;
     const lower = location.toLowerCase();
     if (alwaysAllow.length > 0 && alwaysAllow.some(k => lower.includes(k))) return true;
-    if (block.length > 0 && block.some(k => lower.includes(k))) return false;
+    if (block.length > 0 && block.some(k => lower.includes(k))) return matchesException(lower, job);
     if (allow.length === 0) return true;
     return allow.some(k => lower.includes(k));
   };
@@ -747,7 +756,7 @@ async function main() {
           totalFilteredTitle++;
           continue;
         }
-        if (!locationFilter(job.location)) {
+        if (!locationFilter(job.location, job)) {
           totalFilteredLocation++;
           continue;
         }

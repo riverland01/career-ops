@@ -1033,6 +1033,26 @@ try {
   if (filter(42) === true) pass('non-string locations are passed through to downstream evaluation, not silently dropped');
   else fail('non-string locations should pass through');
 
+  // Case 16: exception_allow can rescue an otherwise blocked location only when
+  // both the location and title match the configured exception lists.
+  const exceptionFilter = buildLocationFilter({
+    allow: ['singapore', 'apac', 'remote'],
+    block: ['united states', 'europe'],
+    exception_allow: {
+      locations: ['united states', 'europe'],
+      title_any: ['vice president', 'senior director'],
+    },
+  });
+  if (
+    exceptionFilter('United States', { title: 'Senior Director, Translational Medicine' }) === true &&
+    exceptionFilter('United States', { title: 'Associate Scientist' }) === false &&
+    exceptionFilter('Canada', { title: 'Senior Director, Translational Medicine' }) === false
+  ) {
+    pass('exception_allow rescues blocked locations only when location and title both match');
+  } else {
+    fail('exception_allow should require both an exception location match and an exception title match');
+  }
+
   if (
     shouldDedupScanHistoryRow({ firstSeen: '2026-06-01', status: 'added' }, { recheckAfterDays: 30, today: '2026-06-10' }) === true &&
     shouldDedupScanHistoryRow({ firstSeen: '2026-05-01', status: 'added' }, { recheckAfterDays: 30, today: '2026-06-10' }) === false &&

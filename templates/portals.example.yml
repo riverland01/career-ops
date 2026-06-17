@@ -72,6 +72,16 @@
 #     - "Japan"
 #     - "Brazil"
 #     - "Australia"
+#   # Optional: rescue exceptional-fit roles from blocked geographies.
+#   # A blocked location passes only when BOTH lists match: one location keyword
+#   # and one title keyword. Keep user-specific values in portals.yml.
+#   exception_allow:
+#     locations:
+#       - "Europe"
+#       - "United States"
+#     title_any:
+#       - "Vice President"
+#       - "Senior Director"
 
 # -- Salary filter (optional) --
 # Filter scanned jobs by annual compensation range. Applied AFTER location
