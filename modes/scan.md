@@ -81,6 +81,17 @@ Object format with `results`:
 
 The scanner does not need to persist the full JSON after reading stdout. If a parser also generates an artifact for auditing or debugging, save it under `data/parser-output/{company}/` and keep it out of git (JSON files in `.gitignore`; `.gitkeep` files are kept in git to preserve the directory structure).
 
+### Agent Scrape Audit Artifacts
+
+When the agent performs manual Playwright/WebSearch scraping outside `scan.mjs` (for example disabled `scan_method: websearch` companies, broad search-query sweeps, or custom one-off scrape scripts), **preserve the raw scrape and filtering artifacts**. Save them under `batch/scrape-audit/{YYYY-MM-DD}-{slug}/` or another clearly named `batch/` subdirectory, including:
+
+- raw extracted candidates before title/location/liveness filtering
+- filtered shortlist with reasons when available
+- liveness/verification results
+- any temporary script used to reproduce the scrape, if it is not too noisy
+
+Do not delete these artifacts at the end of the turn unless the user explicitly asks. They are gitignored working artifacts, but they are important for auditing false negatives and restoring roles that were filtered too aggressively.
+
 ### Rule: Successful Local Parser — No Expensive Scraping Repetition
 
 The goal of `scan_method: local_parser` is to **reduce tokens**: prevent the LLM from rescraping the same company using Playwright or redundant APIs.
@@ -225,15 +236,16 @@ Levels are additive — they are executed in order, and results are merged and d
    a. `browser_navigate` to the URL.
    b. `browser_snapshot` to read the content.
    c. Classify:
-      - **Active**: visible job title + role description + visible Apply/Submit/Apply Now control inside the main content area. Do not count generic header/navbar/footer text.
+      - **Active**: visible job title + role description + visible Apply/Submit/Apply Now control inside the main content area. Do not count generic header/navbar/footer text. Structured job metadata also counts as active when present, such as JSON-LD `JobPosting`, OpenGraph title/description for a specific role, or Workday `postingAvailable: true`, unless a hard-expired signal wins.
+      - **Uncertain / keep for evaluation**: substantial role-specific content or external evidence exists, but no visible Apply control appears because the site did not hydrate in headless browser, blocks automation, or hides apply controls behind client-side UI. Do not permanently suppress these; add them to the pipeline with audit context rather than recording `skipped_expired`.
       - **Expired** (any of these signals):
         - Final URL contains `?error=true` (Greenhouse redirects here when an offer is closed).
         - Page contains: "job no longer available" / "no longer open" / "position has been filled" / "this job has expired" / "page not found".
         - Only navbar and footer are visible, with no JD content (content < ~300 characters).
    d. If expired: record in `scan-history.tsv` with status `skipped_expired` and discard.
-   e. If active: continue to step 8.
+   e. If active or uncertain-but-role-specific: continue to step 8.
 
-   **Do not interrupt the entire scan if a single URL fails.** If `browser_navigate` errors (timeout, 403, etc.), mark as `skipped_expired` and continue with the next one.
+   **Do not interrupt the entire scan if a single URL fails.** If `browser_navigate` errors (timeout, 403, etc.), treat it as uncertain unless there is explicit hard-expired evidence from another source.
 
 8. **For each new verified offer that passes filters**:
    a. Add to the `pipeline.md` "Pending" section: `- [ ] {url} | {company} | {title}`

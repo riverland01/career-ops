@@ -180,6 +180,35 @@ try {
     fail(`Active job page misclassified as ${activeWorkdayPage.result}`);
   }
 
+  const activeStructuredWorkdayPage = classifyLiveness({
+    finalUrl: 'https://example.workday.com/job/456',
+    bodyText: '<div id="root"></div>',
+    applyControls: [],
+    structuredJobPosting: {
+      jobPosting: true,
+      postingAvailable: true,
+      title: 'Head of R&D Portfolio & Project Management',
+      description: 'Lead portfolio governance and execution across a complex R&D portfolio.',
+    },
+  });
+  if (activeStructuredWorkdayPage.result === 'active' && activeStructuredWorkdayPage.code === 'structured_job_posting') {
+    pass('Structured JobPosting metadata keeps hydrated ATS pages active');
+  } else {
+    fail(`Structured Workday posting misclassified as ${activeStructuredWorkdayPage.result} (${activeStructuredWorkdayPage.code})`);
+  }
+
+  const loadedNoApplyPage = classifyLiveness({
+    status: 200,
+    finalUrl: 'https://example.com/job/789',
+    bodyText: 'Senior Director, Regulatory Affairs. Lead global regulatory strategy for digital systems and diagnostics. '.repeat(8),
+    applyControls: [],
+  });
+  if (loadedNoApplyPage.result === 'uncertain' && loadedNoApplyPage.code === 'no_apply_control') {
+    pass('Loaded pages without visible apply controls stay uncertain, not expired');
+  } else {
+    fail(`Loaded no-apply page misclassified as ${loadedNoApplyPage.result} (${loadedNoApplyPage.code})`);
+  }
+
   const closedMycareersfuture = classifyLiveness({
     finalUrl: 'https://www.mycareersfuture.gov.sg/job/engineering/senior-staff-embedded-software-engineer',
     bodyText: [

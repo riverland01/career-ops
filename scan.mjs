@@ -24,7 +24,7 @@
  *   node scan.mjs                  # scan all enabled companies
  *   node scan.mjs --dry-run        # preview without writing files
  *   node scan.mjs --company Cohere # scan a single company
- *   node scan.mjs --verify         # Playwright-check each new URL; drop expired postings
+ *   node scan.mjs --verify         # Playwright-check each new URL; drop only confirmed expired postings
  *   node scan.mjs --verify --headed-fallback  # retry anti-bot-blocked URLs in a headed browser (needs a display)
  *   node scan.mjs --verify --throttle          # jittered ~5-10s gap between checks (stay under rate limits)
  *   node scan.mjs --verify --throttle=8000     # custom base gap in ms (waits base..2*base)
@@ -505,12 +505,12 @@ async function verifyOffers(offers, { headedFallback = false, throttleBaseMs = 0
     );
   }
 
-  // Three permanent buckets + one transient passthrough:
-  //   verified  → active pages and transient nav errors (retry next scan)
+  // Three permanent buckets + one conservative passthrough:
+  //   verified  → active pages plus uncertain pages without hard-expired signals
   //   expired   → classifier-confirmed dead postings (HTTP 4xx, redirect markers,
   //               body patterns, listing pages, insufficient content)
-  //   dropped   → page loaded but classifier saw no Apply control. --verify is an
-  //               opt-in stricter filter; keeping these defeats the purpose.
+  //   dropped   → reserved for compatibility; no-apply uncertainty is no longer
+  //               dropped because many ATS pages expose metadata before SPA hydration
   //   invalid   → up-front URL guard rejections (malformed / non-http / private)
   const verified = [];
   const expired = [];
@@ -562,11 +562,11 @@ async function verifyOffers(offers, { headedFallback = false, throttleBaseMs = 0
         invalid.push({ ...offer, code, reason });
         console.log(`  ⛔ invalid   ${offer.company} | ${offer.title} (${reason})`);
       } else if (result === 'uncertain' && code === 'no_apply_control') {
-        // Page loaded but classifier could not find an Apply control. Treat like
-        // expired for routing — drop from pipeline AND record in scan-history so
-        // we don't burn a verify cycle on the same URL next scan.
-        dropped.push({ ...offer, reason });
-        console.log(`  ⚠️ no-apply  ${offer.company} | ${offer.title} (${reason})`);
+        // Page loaded but classifier could not find an Apply control. Keep it:
+        // some ATS/SPAs expose valid job metadata while hiding the apply control
+        // from headless rendering. Evaluation can decide whether to apply.
+        verified.push({ ...offer, liveness: 'unconfirmed', reason });
+        console.log(`  ⚠️ unconfirmed ${offer.company} | ${offer.title} (${reason})`);
       } else {
         // 'active' or 'uncertain' due to navigation_error (transient — retry next scan)
         verified.push(offer);
@@ -785,7 +785,7 @@ async function main() {
 
   await parallelFetch(tasks, CONCURRENCY);
 
-  // 5.5. Optional liveness verification — drop expired and guard-rejected postings
+  // 5.5. Optional liveness verification — drop confirmed expired and guard-rejected postings
   let verifiedOffers = newOffers;
   let expiredOffers = [];
   let droppedOffers = [];
@@ -819,8 +819,8 @@ async function main() {
   if (!dryRun && expiredForHistory.length > 0) {
     appendToScanHistory(expiredForHistory, date, 'skipped_expired');
   }
-  // Pages that loaded but had no Apply control: record so we don't re-verify
-  // them next scan, but never let them reach pipeline.md.
+  // Reserved for older routing. No-apply uncertainty now stays in verifiedOffers
+  // so SPA/headless rendering gaps do not suppress real roles.
   if (!dryRun && droppedOffers.length > 0) {
     appendToScanHistory(droppedOffers, date, 'skipped_no_apply_control');
   }

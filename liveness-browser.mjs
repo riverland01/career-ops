@@ -140,6 +140,31 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0 } = {}) {
 
     const finalUrl = page.url();
     const bodyText = await page.evaluate(() => document.body?.innerText ?? '');
+    const structuredJobPosting = await page.evaluate(() => {
+      const meta = (selector) => document.querySelector(selector)?.getAttribute('content')?.trim() || '';
+      let jobPosting = false;
+      for (const script of Array.from(document.querySelectorAll('script[type="application/ld+json"]'))) {
+        try {
+          const parsed = JSON.parse(script.textContent || 'null');
+          const items = Array.isArray(parsed) ? parsed : [parsed];
+          if (items.some((item) => {
+            const type = item?.['@type'];
+            return type === 'JobPosting' || (Array.isArray(type) && type.includes('JobPosting'));
+          })) {
+            jobPosting = true;
+            break;
+          }
+        } catch {
+          // Ignore malformed analytics/config JSON-LD.
+        }
+      }
+      return {
+        jobPosting,
+        postingAvailable: window.workday?.postingAvailable,
+        title: meta('meta[property="og:title"], meta[name="title"]'),
+        description: meta('meta[property="og:description"], meta[name="description"]'),
+      };
+    });
     const applyControls = await page.evaluate(() => {
       const candidates = Array.from(
         document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
@@ -173,7 +198,7 @@ export async function checkUrlLiveness(page, url, { extraSettleMs = 0 } = {}) {
         .filter(Boolean);
     });
 
-    return classifyLiveness({ status, finalUrl, bodyText, applyControls });
+    return classifyLiveness({ status, finalUrl, bodyText, applyControls, structuredJobPosting });
   } catch (err) {
     // Transient failures (timeout, DNS, TLS, 5xx) shouldn't be treated as expired —
     // doing so would cause scan --verify to drop the URL and write it to scan-history,

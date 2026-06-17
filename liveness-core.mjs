@@ -70,7 +70,13 @@ function hasApplyControl(controls = []) {
   return controls.some((control) => APPLY_PATTERNS.some((pattern) => pattern.test(control)));
 }
 
-export function classifyLiveness({ status = 0, finalUrl = '', bodyText = '', applyControls = [] } = {}) {
+function hasStructuredJobPosting(signal = null) {
+  if (!signal || typeof signal !== 'object') return false;
+  if (signal.postingAvailable === false) return false;
+  return Boolean(signal.jobPosting || (signal.title && signal.description));
+}
+
+export function classifyLiveness({ status = 0, finalUrl = '', bodyText = '', applyControls = [], structuredJobPosting = null } = {}) {
   if (status === 404 || status === 410) {
     return { result: 'expired', code: 'http_gone', reason: `HTTP ${status}` };
   }
@@ -99,6 +105,10 @@ export function classifyLiveness({ status = 0, finalUrl = '', bodyText = '', app
 
   if (hasApplyControl(applyControls)) {
     return { result: 'active', code: 'apply_control_visible', reason: 'visible apply control detected' };
+  }
+
+  if (hasStructuredJobPosting(structuredJobPosting)) {
+    return { result: 'active', code: 'structured_job_posting', reason: 'structured job posting metadata detected' };
   }
 
   const listingPage = firstMatch(LISTING_PAGE_PATTERNS, bodyText);
