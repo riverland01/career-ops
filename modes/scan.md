@@ -93,6 +93,27 @@ When the agent performs manual Playwright/WebSearch scraping outside `scan.mjs` 
 
 Do not delete these artifacts at the end of the turn unless the user explicitly asks. They are gitignored working artifacts, but they are important for auditing false negatives and restoring roles that were filtered too aggressively.
 
+For disabled `scan_method: websearch` companies, prefer the reusable artifact-first scraper instead of one-off per-company scripts:
+
+```bash
+node manual-websearch-scan.mjs --disabled-websearch --verify --out=batch/scrape-audit/{YYYY-MM-DD}-{slug}
+```
+
+Use `--company="{name}"` to focus on one company, `--max-pages=N` to control pagination depth, and `--terms="term one|term two"` to add extra search terms for a specific market. The script writes `raw-pages.json`, `candidates.json`, `shortlist-pre-detail.json`, `details.json`, `shortlist.json`, and `summary.json`.
+
+Manual websearch coverage must be multi-query and paginated. Do not rely on one broad query per company. For each disabled websearch company, sweep a small portfolio of targeted terms across the career site's own search pagination:
+
+- the company's `scan_query` with `site:` removed
+- target geography: `Singapore APAC Remote`
+- diagnostics/translational terms: `diagnostics biomarker translational clinical`
+- clinical/medical terms: `clinical development medical affairs scientific affairs`
+- product/program terms: `R&D product development portfolio program manager`
+- strategy/growth lanes: `business development strategic partnerships innovation`
+- AI/data lanes: `AI data strategy digital health precision medicine`
+- exceptional seniority: `Senior Director Director Head VP Vice President`
+
+For Phenom-style sites (`/global/en/search-results?keywords=...&from=...&s=1`), paginate at least offsets `0,10,20,30,40,50` before concluding there are no strong matches. Thermo Fisher and similar large portals can hide strong roles several pages deep under narrower terms.
+
 ### Rule: Successful Local Parser — No Expensive Scraping Repetition
 
 The goal of `scan_method: local_parser` is to **reduce tokens**: prevent the LLM from rescraping the same company using Playwright or redundant APIs.

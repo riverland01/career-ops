@@ -723,6 +723,23 @@ if (
   fail('portals example still points at a bundled Cohere parser');
 }
 
+const manualWebsearchScript = readFile('manual-websearch-scan.mjs');
+if (
+  manualWebsearchScript.includes('DEFAULT_QUERY_TERMS') &&
+  manualWebsearchScript.includes('max-pages') &&
+  manualWebsearchScript.includes('raw-pages.json') &&
+  manualWebsearchScript.includes('shortlist-pre-detail.json') &&
+  manualWebsearchScript.includes('details.json') &&
+  manualWebsearchScript.includes('shortlist.json') &&
+  scanMode.includes('manual-websearch-scan.mjs') &&
+  scanMode.includes('Do not rely on one broad query per company') &&
+  scanMode.includes('offsets `0,10,20,30,40,50`')
+) {
+  pass('manual websearch scraper uses multi-query pagination with preserved audit artifacts');
+} else {
+  fail('manual websearch strategy must use multi-query pagination and preserve audit artifacts');
+}
+
 // ── 10. PORTALS CONFIG VALIDATOR ────────────────────────────────
 
 console.log('\n10. Portals config validator');
