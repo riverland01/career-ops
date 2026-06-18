@@ -254,6 +254,35 @@ npm run scan
 
 ---
 
+## manual-websearch-scan
+
+Artifact-first Playwright scraper for tracked companies that are not covered by the zero-token providers in `scan.mjs`, especially disabled `scan_method: websearch` entries in `portals.yml`. It uses the current `title_filter` and `location_filter`, sweeps the company's configured query plus APAC/Singapore/remote/exceptional-seniority terms, follows likely ATS and job-board links, and writes audit artifacts under `batch/scrape-audit/`.
+
+The scanner reads `.env` before launching Playwright. If `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is not set, it discovers Chromium from `PLAYWRIGHT_BROWSERS_PATH`, which supports shared browser installs such as `D:\Tools\playwright-shared\browsers`.
+
+```bash
+node manual-websearch-scan.mjs --disabled-websearch --verify=true
+node manual-websearch-scan.mjs --disabled-websearch --verify=true --append=true
+node manual-websearch-scan.mjs --disabled-websearch --start=20 --count=10 --follow-limit=12
+node manual-websearch-scan.mjs --company=Roche --terms="APAC diagnostics|remote clinical AI"
+```
+
+Important options:
+
+- `--disabled-websearch`: scan only disabled tracked companies with `scan_method: websearch`
+- `--start=N --count=N`: chunk a long company list without changing `portals.yml`
+- `--max-pages=N`: pagination depth for generated career-search URLs
+- `--follow-limit=N`: maximum discovered ATS/careers source pages followed per company
+- `--detail-limit=N`: maximum candidate postings opened for title/location extraction
+- `--verify=true`: run liveness checks before final shortlist/append
+- `--append=true`: append final verified non-duplicate URLs to `data/pipeline.md`
+
+Audit files include `coverage.json`, `sources.json`, `raw-pages.json`, `raw-candidates.json`, `candidates.json`, `filtered-candidates.json`, `shortlist-pre-detail.json`, `details.json`, `verified-shortlist.json`, `shortlist.json`, `append-summary.json` when appending, and `summary.json`.
+
+Always inspect `coverage.json` for warnings after a surprisingly small result set. `low_yield_requires_review`, `nav_noise_high_no_real_postings`, `real_postings_filtered_out`, and `page_errors` mean the run should not be treated as conclusive without review.
+
+---
+
 ## scan:full
 
 Reverse ATS discovery scanner. Where `scan.mjs` scans the companies you track in `portals.yml`, this inverts the direction: it walks public directories of companies per ATS (Greenhouse, Lever, Ashby, Workday) and surfaces fresh postings matching your `portals.yml` `title_filter` / `location_filter` — no manual company curation. Company directories come from the public [job-board-aggregator](https://github.com/Feashliaa/job-board-aggregator) dataset, cached in `data/cache/` for 24 hours.

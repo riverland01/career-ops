@@ -298,6 +298,15 @@ node scan.mjs --verify          # zero-token discovery + Playwright liveness che
 
 The verification is sequential and only runs against new offers (after dedup), so the cost stays bounded.
 
+For tracked companies that cannot be covered by `scan.mjs` providers and are marked `scan_method: websearch`, use the artifact-first Playwright scraper. It sweeps multiple search terms, follows discovered ATS/job-board links, writes coverage/filter/liveness audit files under `batch/scrape-audit/`, and can append verified non-duplicates to `data/pipeline.md`:
+
+```bash
+node manual-websearch-scan.mjs --disabled-websearch --verify=true --append=true
+node manual-websearch-scan.mjs --disabled-websearch --start=20 --count=10 --follow-limit=12
+```
+
+Review `coverage.json` after low-yield runs; warnings such as `low_yield_requires_review`, `nav_noise_high_no_real_postings`, or `real_postings_filtered_out` mean the result set needs human/agent review before accepting that a company has no good roles.
+
 ## Dashboard TUI
 
 The built-in terminal dashboard lets you browse your pipeline visually:

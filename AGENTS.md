@@ -285,6 +285,7 @@ When spawning headless workers for batch processing, use the appropriate command
 ## Stack and Conventions
 
 - Node.js (mjs modules), Playwright (PDF + scraping), YAML (config), HTML/CSS (template), Markdown (data), Canva MCP (optional visual CV)
+- Read `.env` for local Playwright settings before running browser-backed scanners. If `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` is set, use it for commands that accept `--chrome-path`; otherwise use `PLAYWRIGHT_BROWSERS_PATH` to locate the shared Chromium install.
 - Scripts in `.mjs`, configuration in YAML
 - Output in `output/` (gitignored), Reports in `reports/`
 - JDs in `jds/` (referenced as `local:jds/{file}` in pipeline.md)

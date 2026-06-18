@@ -99,7 +99,11 @@ For disabled `scan_method: websearch` companies, prefer the reusable artifact-fi
 node manual-websearch-scan.mjs --disabled-websearch --verify --out=batch/scrape-audit/{YYYY-MM-DD}-{slug}
 ```
 
-Use `--company="{name}"` to focus on one company, `--max-pages=N` to control pagination depth, and `--terms="term one|term two"` to add extra search terms for a specific market. The script writes `raw-pages.json`, `candidates.json`, `shortlist-pre-detail.json`, `details.json`, `shortlist.json`, and `summary.json`.
+Use `--company="{name}"` to focus on one company, `--start=N --count=N` to chunk a long company list, `--max-pages=N` to control pagination depth, `--follow-limit=N` to bound discovered ATS/careers links per company, and `--terms="term one|term two"` to add extra search terms for a specific market. Add `--append=true` only after enabling `--verify=true` when you want the script to write active, non-duplicate roles directly to `data/pipeline.md`.
+
+The script writes `coverage.json`, `sources.json`, `raw-pages.json`, `raw-candidates.json`, `candidates.json`, `filtered-candidates.json`, `shortlist-pre-detail.json`, `details.json`, `verified-shortlist.json`, `shortlist.json`, `append-summary.json` when appending, and `summary.json`. `coverage.json` is mandatory review material for low-yield scans: inspect companies marked `low_yield_requires_review`, `nav_noise_high_no_real_postings`, `real_postings_filtered_out`, or `page_errors` before accepting a surprisingly small result set.
+
+The reusable scraper should not trust search-page anchors alone. It follows likely ATS/job-board sources such as Workday, Greenhouse, Lever, Ashby, SmartRecruiters, SuccessFactors, iCIMS, HiBob, and company `/jobs` or `/join/roles` pages, then filters only real posting URLs. Each kept or rejected candidate includes title/location/duplicate/real-posting policy reasons and a bucket such as `apac_singapore`, `generic_remote`, or `exceptional_us_eu`.
 
 Manual websearch coverage must be multi-query and paginated. Do not rely on one broad query per company. For each disabled websearch company, sweep a small portfolio of targeted terms across the career site's own search pagination:
 
