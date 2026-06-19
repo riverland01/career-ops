@@ -178,7 +178,8 @@ opencode # Or use OpenCode
 # "Update my profile with this CV I'm pasting"
 
 # 6. Start using
-# Paste a job URL or run /career-ops
+# Paste a job URL, run /career-ops if your CLI exposes it,
+# or ask in natural language: "Use career-ops scan mode"
 ```
 
 </details>
@@ -233,7 +234,11 @@ npm run gemini:eval -- "JD text here"
 
 ## Usage
 
-Career-ops is a single slash command with multiple modes:
+Career-ops is a set of agent modes plus local scripts. Some CLIs expose the modes as a `/career-ops` slash command; others load the same instructions as skills but expect you to ask in natural language. If `/career-ops` is not found, you can still use the repo by naming the mode directly.
+
+### If Slash Commands Are Available
+
+Use the unified command:
 
 ```
 /career-ops                → Show all available commands
@@ -251,7 +256,37 @@ Career-ops is a single slash command with multiple modes:
 /career-ops project        → Evaluate a portfolio project
 ```
 
-Or just paste a job URL or description directly -- career-ops auto-detects it and runs the full pipeline.
+### If Slash Commands Are Not Available
+
+Ask your AI coding CLI to use the mode in plain language:
+
+```text
+Use career-ops scan mode
+Use career-ops pipeline mode to process data/pipeline.md
+Evaluate this job using career-ops: https://company.example/jobs/123
+Use career-ops cover mode for report 042
+Use career-ops patterns mode
+```
+
+This is the expected path in CLIs that read `.agents/skills/career-ops/SKILL.md` but do not register slash commands. Codex users may need this style unless their environment adds a command wrapper.
+
+### Direct Script Commands
+
+Some operations are local scripts and do not require slash-command support:
+
+```bash
+npm run scan              # zero-token portal/API scan
+npm run verify            # tracker and pipeline health check
+npm run liveness -- --file urls.txt
+npm run patterns
+node manual-websearch-scan.mjs --disabled-websearch --verify=true --append=true
+```
+
+Full job evaluation is agent-driven because it reads the JD, CV, profile, proof points, compensation context, and writes reports/tracker additions. For a single job, paste a job URL or description directly and ask the agent to evaluate it with career-ops.
+
+### Pipeline Queue Discipline
+
+`data/pipeline.md` is an inbox, not an instruction to evaluate everything blindly. After a large scan, review or triage the pending URLs first, then process a focused batch. Career-ops is designed for quality over quantity: evaluate the strongest roles, apply only when the report supports it, and avoid low-fit applications.
 
 ## How It Works
 
