@@ -1,9 +1,11 @@
 # Personal data (user fills these)
 cv.md
+article-digest.md
 data/applications.md
 data/applications.db
 data/pipeline.md
 data/scan-history.tsv
+data/handoff-*.md
 data/parser-output/**/*.json
 !data/parser-output/.gitkeep
 !data/parser-output/**/.gitkeep
@@ -16,6 +18,7 @@ batch/logs/*
 !batch/logs/.gitkeep
 batch/batch-state.tsv
 batch/batch-input.tsv
+batch/scrape-audit/
 batch/tracker-additions/**/*.tsv
 !batch/tracker-additions/.gitkeep
 jds/*
@@ -55,6 +58,7 @@ reports/*-RESERVED.md
 *.mp4
 
 # CLI-specific local config
+.mcp.json
 .claude/settings.local.json
 .claude/memory/
 .opencode/settings.local.json
