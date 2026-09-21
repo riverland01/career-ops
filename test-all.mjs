@@ -1435,9 +1435,9 @@ try {
     },
   });
   if (
-    exceptionFilter('United States', { title: 'Senior Director, Translational Medicine' }) === true &&
-    exceptionFilter('United States', { title: 'Associate Scientist' }) === false &&
-    exceptionFilter('Canada', { title: 'Senior Director, Translational Medicine' }) === false
+    exceptionFilter('United States', 'https://example.com/jobs/1', 'Senior Director, Translational Medicine') === true &&
+    exceptionFilter('United States', 'https://example.com/jobs/2', 'Associate Scientist') === false &&
+    exceptionFilter('Canada', 'https://example.com/jobs/3', 'Senior Director, Translational Medicine') === false
   ) {
     pass('exception_allow rescues blocked locations only when location and title both match');
   } else {

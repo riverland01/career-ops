@@ -259,7 +259,7 @@ function classifyCandidate(candidate, config, titleFilter, locationFilter, exist
     candidate.bodyPreview?.slice(0, 800),
   ].filter(Boolean).join(' '));
   const titlePass = titleFilter(title);
-  const locationPass = locationFilter(haystack, { title });
+  const locationPass = locationFilter(haystack, candidate.url, title);
   const duplicate = existingUrls.has(candidate.url);
   const realPosting = isRealPostingUrl(candidate.url);
   const reasons = [];
@@ -305,7 +305,7 @@ function finalPolicyPass(detail, titleFilter, locationFilter) {
   const location = cleanText([detail.location, detail.bodyPreview.slice(0, 900), detail.url].join(' '));
   const live = !detail.liveness || detail.liveness.result === 'active' || detail.liveness.result === 'uncertain';
   const titlePass = titleFilter(title);
-  const locationPass = locationFilter(location, { title });
+  const locationPass = locationFilter(location, detail.url, title);
   return {
     ...detail,
     finalTitle: title,

@@ -168,18 +168,20 @@ export function buildLocationFilter(locationFilter) {
   const exceptionLocations = normalizeKeywordList(locationFilter.exception_allow?.locations);
   const exceptionTitles = normalizeKeywordList(locationFilter.exception_allow?.title_any);
 
-  function matchesException(lowerLocation, job) {
+  function matchesException(lowerLocation, title) {
     if (exceptionLocations.length === 0 || exceptionTitles.length === 0) return false;
     if (!exceptionLocations.some(k => lowerLocation.includes(k))) return false;
-    const lowerTitle = typeof job?.title === 'string' ? job.title.toLowerCase() : '';
+    const lowerTitle = typeof title === 'string' ? title.toLowerCase() : '';
     return exceptionTitles.some(k => lowerTitle.includes(k));
   }
 
-  return (location, job = null) => {
+  // Match upstream's (location, url, title) interface. URL-based location
+  // inference will come with the upstream integration.
+  return (location, url = '', title = '') => {
     if (typeof location !== 'string' || location.trim() === '') return true;
     const lower = location.toLowerCase();
     if (alwaysAllow.length > 0 && alwaysAllow.some(k => lower.includes(k))) return true;
-    if (block.length > 0 && block.some(k => lower.includes(k))) return matchesException(lower, job);
+    if (block.length > 0 && block.some(k => lower.includes(k))) return matchesException(lower, title);
     if (allow.length === 0) return true;
     return allow.some(k => lower.includes(k));
   };
@@ -860,7 +862,7 @@ async function main() {
           totalFilteredTitle++;
           continue;
         }
-        if (!locationFilter(job.location, job)) {
+        if (!locationFilter(job.location, job.url, job.title)) {
           totalFilteredLocation++;
           continue;
         }
