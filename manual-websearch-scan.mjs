@@ -11,9 +11,13 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { chromium } from 'playwright';
-import { buildLocationFilter, buildTitleFilter } from './scan.mjs';
+import { buildLocationFilter, buildTitleFilter, persistScanOffers, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { localToday } from './lib/local-today.mjs';
+import { isMainModule } from './lib/is-main-module.mjs';
+import { annotateVerification, isGuardResult } from './local-scan-policy.mjs';
 import { checkUrlLivenessWithFallback } from './liveness-browser.mjs';
 
 const DEFAULT_QUERY_TERMS = [
@@ -97,7 +101,7 @@ function slug(s) {
 }
 
 function todayIso() {
-  return new Date().toISOString().slice(0, 10);
+  return localToday();
 }
 
 function cleanText(s) {
@@ -249,7 +253,7 @@ function discoverLinkedSources(record, followLimit) {
   return uniqueBy(sources, x => x.url).slice(0, followLimit);
 }
 
-function classifyCandidate(candidate, config, titleFilter, locationFilter, existingUrls) {
+export function classifyCandidate(candidate, config, titleFilter, locationFilter, existingUrls) {
   const title = candidate.title || '';
   const haystack = cleanText([
     title,
@@ -259,7 +263,7 @@ function classifyCandidate(candidate, config, titleFilter, locationFilter, exist
     candidate.bodyPreview?.slice(0, 800),
   ].filter(Boolean).join(' '));
   const titlePass = titleFilter(title);
-  const locationPass = locationFilter(haystack, candidate.url, title);
+  const locationPass = locationFilter(candidate.location || '', candidate.url, title);
   const duplicate = existingUrls.has(candidate.url);
   const realPosting = isRealPostingUrl(candidate.url);
   const reasons = [];
@@ -300,14 +304,14 @@ function classifyCandidate(candidate, config, titleFilter, locationFilter, exist
   };
 }
 
-function finalPolicyPass(detail, titleFilter, locationFilter) {
+export function finalPolicyPass(detail, titleFilter, locationFilter) {
   const title = detail.detailTitle || detail.title;
-  const location = cleanText([detail.location, detail.bodyPreview.slice(0, 900), detail.url].join(' '));
-  const live = !detail.liveness || detail.liveness.result === 'active' || detail.liveness.result === 'uncertain';
+  const location = cleanText(detail.location || '');
+  const live = !isGuardResult(detail.liveness) && detail.liveness?.result !== 'expired';
   const titlePass = titleFilter(title);
   const locationPass = locationFilter(location, detail.url, title);
   return {
-    ...detail,
+    ...annotateVerification(detail, detail.liveness || { result: 'uncertain', code: detail.error ? 'extraction_failed' : 'not_checked', reason: detail.error || 'Posting has not been verified' }),
     finalTitle: title,
     finalLocationPass: locationPass,
     finalTitlePass: titlePass,
@@ -316,24 +320,8 @@ function finalPolicyPass(detail, titleFilter, locationFilter) {
   };
 }
 
-function appendToPipelineFile(offers, pipelinePath, existingUrls) {
-  const newOffers = [];
-  for (const offer of offers) {
-    if (existingUrls.has(offer.url)) continue;
-    existingUrls.add(offer.url);
-    newOffers.push(offer);
-  }
-  if (newOffers.length === 0) return [];
-  const lines = newOffers.map(o => {
-    const title = cleanText(o.finalTitle || o.detailTitle || o.title || 'Untitled role');
-    const company = cleanText(o.company || 'Unknown company');
-    return `- [ ] ${o.url} | ${company} | ${title}`;
-  });
-  appendFileSync(pipelinePath, `${lines.join('\n')}\n`);
-  return newOffers;
-}
 
-async function extractPage(page, company, searchUrl) {
+export async function extractPage(page, company, searchUrl) {
   const record = {
     company: company.name,
     searchUrl,
@@ -346,7 +334,8 @@ async function extractPage(page, company, searchUrl) {
     error: null,
   };
   try {
-    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    const checked = await checkUrlLivenessWithFallback(page, searchUrl, {});
+    if (isGuardResult(checked)) throw new Error(checked.reason);
     await page.waitForTimeout(1200);
     record.ok = true;
     record.finalUrl = page.url();
@@ -365,10 +354,13 @@ async function extractPage(page, company, searchUrl) {
   return record;
 }
 
-async function detailAndVerify(page, item, verify) {
+export async function detailAndVerify(page, item, verify) {
   const detail = { ...item, liveness: null, detailTitle: '', location: '', bodyPreview: '', error: null };
   try {
-    await page.goto(item.url, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    // The shared checker guards initial URLs, DNS and redirected requests before navigation.
+    const checked = await checkUrlLivenessWithFallback(page, item.url, {});
+    detail.liveness = checked;
+    if (isGuardResult(checked)) return detail;
     await page.waitForTimeout(1200);
     const bodyText = cleanText(await page.locator('body').innerText({ timeout: 8000 }));
     detail.bodyPreview = bodyText.slice(0, 3500);
@@ -404,8 +396,8 @@ async function detailAndVerify(page, item, verify) {
     });
     detail.detailTitle = cleanText(extracted.title);
     detail.location = cleanText(extracted.location);
-    if (verify) {
-      detail.liveness = await checkUrlLivenessWithFallback(page, item.url, {});
+    if (!verify && checked.result !== 'expired') {
+      detail.liveness = { result: 'uncertain', code: 'not_checked', reason: 'Verification was not requested; retained for review' };
     }
   } catch (e) {
     detail.error = e.message;
@@ -433,16 +425,20 @@ function buildCoverageWarnings(row) {
 }
 
 async function main() {
-  loadDotEnv();
+  loadDotEnv(path.join(getCareerOpsRoot(), '.env'));
   const args = parseArgs(process.argv.slice(2));
-  const portalsPath = args.portals || 'portals.yml';
-  const pipelinePath = args.pipeline || 'data/pipeline.md';
+  const dataRoot = getCareerOpsRoot();
+  const date = localToday();
+  const portalsPath = path.resolve(args.portals || PORTALS_PATH);
+  const pipelinePath = path.resolve(args.pipeline || PIPELINE_PATH);
+  const scanHistoryPath = path.resolve(args.history || SCAN_HISTORY_PATH);
   const maxPages = numberArg(args, 'max-pages', 6);
   const followLimit = numberArg(args, 'follow-limit', 12);
   const detailLimit = numberArg(args, 'detail-limit', 120);
   const verify = boolArg(args, 'verify', false);
   const append = boolArg(args, 'append', false);
-  const outputDir = args.out || path.join('batch', 'scrape-audit', `${todayIso()}-manual-websearch`);
+  const outputDir = path.resolve(args.out || path.join(dataRoot, 'batch', 'scrape-audit', `${todayIso()}-manual-websearch`));
+  if (append && !verify) throw new Error('--append requires --verify; unconfirmed results will remain labeled for review');
   const companyFilter = args.company ? slug(args.company) : null;
   const start = numberArg(args, 'start', 0);
   const count = args.count == null ? null : numberArg(args, 'count', 0);
@@ -459,6 +455,8 @@ async function main() {
 
   const titleFilter = buildTitleFilter(config.title_filter);
   const locationFilter = buildLocationFilter(config.location_filter);
+  // Reconcile any previous interrupted write before dedup/filtering.
+  if (append) await persistScanOffers([], date, { pipelinePath, scanHistoryPath });
   const existingUrls = loadExistingUrls(pipelinePath);
   const executablePath =
     args['chrome-path'] ||
@@ -569,11 +567,12 @@ async function main() {
 
   const finalShortlist = details.filter(d => d.finalKeep);
   writeFileSync(path.join(outputDir, 'shortlist.json'), JSON.stringify(finalShortlist, null, 2));
-  writeFileSync(path.join(outputDir, 'verified-shortlist.json'), JSON.stringify(finalShortlist, null, 2));
+  writeFileSync(path.join(outputDir, 'verified-shortlist.json'), JSON.stringify(finalShortlist.filter(o => o.verification.state === 'active'), null, 2));
+  writeFileSync(path.join(outputDir, 'unconfirmed-shortlist.json'), JSON.stringify(finalShortlist.filter(o => o.verification.state === 'unconfirmed'), null, 2));
 
   let appended = [];
   if (append) {
-    appended = appendToPipelineFile(finalShortlist, pipelinePath, existingUrls);
+    appended = await persistScanOffers(finalShortlist.map(o => ({ ...o, title: o.finalTitle || o.title, source: 'manual-websearch' })), date, { pipelinePath, scanHistoryPath });
     writeFileSync(path.join(outputDir, 'append-summary.json'), JSON.stringify({
       pipelinePath,
       requested: finalShortlist.length,
@@ -611,7 +610,7 @@ async function main() {
   console.log(JSON.stringify(summary, null, 2));
 }
 
-main().catch(e => {
+if (isMainModule(import.meta.url)) main().catch(e => {
   console.error(e);
   process.exit(1);
 });
