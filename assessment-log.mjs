@@ -30,6 +30,7 @@ import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -163,6 +164,12 @@ function addEntry(args) {
     process.exit(1);
   }
   // Append-only: existing rows are never rewritten. Create with header comment on first use.
+  try {
+    acquireLiveDataWriteLease(CAREER_OPS, { targets: [LOG_PATH] });
+  } catch (error) {
+    console.error(`assessment-log: ${error.message}`);
+    process.exit(1);
+  }
   mkdirSync(dirname(LOG_PATH), { recursive: true });
   let prefix;
   if (existsSync(LOG_PATH)) {

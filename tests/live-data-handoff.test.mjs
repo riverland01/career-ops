@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
@@ -7,12 +8,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rmSync } from './helpers.mjs';
 import {
-  assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
+  acquireLiveDataWriteLease, assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
   isLiveDataRoot, LIVE_DATA_MARKER, LIVE_DATA_RECEIPT, liveDataStatus, resumeLiveDataHandoff,
 } from '../lib/live-data-handoff.mjs';
 
 const cli = fileURLToPath(new URL('../live-data-handoff.mjs', import.meta.url));
 const trackerCli = fileURLToPath(new URL('../tracker.mjs', import.meta.url));
+const handoffModule = new URL('../lib/live-data-handoff.mjs', import.meta.url).href;
 const TRACKER = 'data/applications.md';
 const PDF = 'output/example.pdf';
 
@@ -48,9 +50,84 @@ test('unmarked roots retain current behavior unless the expected live workspace 
   const { windows, windowsState } = fixture(t);
   assert.equal(isLiveDataRoot(windows), false);
   assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, windowsState));
+  const release = acquireLiveDataWriteLease(windows, windowsState);
+  release();
+  assert.equal(existsSync(windowsState.stateDir), false);
   assert.throws(() => assertLiveDataWriteAllowed(windows, { ...windowsState, workspaceId: 'expected' }), /expected live workspace/);
+  assert.throws(() => acquireLiveDataWriteLease(windows, { ...windowsState, workspaceId: 'expected' }), /expected live workspace/);
   writeFileSync(join(windows, LIVE_DATA_MARKER), 'null');
   assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /Expected a JSON object/);
+});
+
+test('nested live writes drain before a handoff, and new writes are denied after it', (t) => {
+  const { windows, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const first = acquireLiveDataWriteLease(windows, windowsState);
+  const second = acquireLiveDataWriteLease(windows, windowsState);
+  const finish = () => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  try {
+    assert.throws(finish, /2 live-data write lease/);
+    assert.equal(existsSync(join(windows, LIVE_DATA_RECEIPT)), false);
+    assert.equal(liveDataStatus(windows, windowsState).mode, 'write');
+    first();
+    first();
+    assert.throws(finish, /1 live-data write lease/);
+    writeFileSync(join(windows, TRACKER), '# Last admitted write\n');
+  } finally {
+    first();
+    second();
+  }
+  assert.equal(finish().mode, 'read-only');
+  assert.throws(() => acquireLiveDataWriteLease(windows, windowsState), /read-only/);
+});
+
+test('handoff observes another process and reaps only a known dead writer', { timeout: 10_000 }, async (t) => {
+  const { windows, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const finish = () => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  const source = `
+    import { acquireLiveDataWriteLease } from ${JSON.stringify(handoffModule)};
+    const [root, stateDir] = process.argv.slice(1);
+    acquireLiveDataWriteLease(root, { stateDir });
+    console.log('ready');
+    process.stdin.resume();
+    process.stdin.once('end', () => process.exit(0));
+  `;
+  const env = { ...process.env, CAREER_OPS_ROOT: windows, CAREER_OPS_LIVE_STATE_DIR: windowsState.stateDir };
+  delete env.CAREER_OPS_LIVE_WORKSPACE;
+  delete env.CAREER_OPS_LIVE_SYNC_ROOT;
+
+  async function startWriter() {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, windows, windowsState.stateDir], { env });
+    const closed = once(child, 'close');
+    await Promise.race([
+      once(child.stdout, 'data').then(([data]) => assert.equal(data.toString().trim(), 'ready')),
+      closed.then(([code]) => assert.fail('Writer exited before admission: ' + code)),
+    ]);
+    return { child, closed };
+  }
+
+  const running = await startWriter();
+  try {
+    assert.throws(finish, /1 live-data write lease/);
+  } finally {
+    running.child.stdin.end();
+    assert.equal((await running.closed)[0], 0);
+  }
+  const directory = join(windowsState.stateDir, readdirSync(windowsState.stateDir).find((name) => name.endsWith('.writers')));
+  assert.deepEqual(readdirSync(directory), []);
+
+  const interrupted = await startWriter();
+  interrupted.child.kill('SIGKILL');
+  await interrupted.closed;
+  assert.equal(readdirSync(directory).length, 1);
+  const ambiguous = join(directory, 'unknown-record');
+  writeFileSync(ambiguous, 'needs inspection');
+  assert.throws(finish, /unexpected.*writer lease metadata/);
+  assert.equal(existsSync(ambiguous), true);
+  unlinkSync(ambiguous);
+  assert.equal(finish().mode, 'read-only');
+  assert.deepEqual(readdirSync(directory), []);
 });
 
 test('both computers can hand off once after exact bytes, recipient and receipt are verified', (t) => {
@@ -98,7 +175,9 @@ test('both computers can hand off once after exact bytes, recipient and receipt 
 test('incomplete operations and machine-local artifacts block release without removing the grant', (t) => {
   const { windows, windowsState } = fixture(t);
   initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
-  for (const path of ['data/pipeline.md.pending-scan.json', 'reports/003-RESERVED.md', '.env.local', '.envrc', '.career-ops-live (conflict).json']) {
+  for (const path of ['data/pipeline.md.pending-scan.json', 'reports/003-RESERVED.md', '.env.local', '.envrc', '.career-ops-live (conflict).json',
+    'output/.career-ops-render-00000000-0000-0000-0000-000000000000.html',
+    'data/.applications.md.123.456.00000000-0000-0000-0000-000000000000.tmp']) {
     writeFileSync(join(windows, path), 'fixture exclusion');
     assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /pending work|machine-local|unexpected live handoff metadata/);
     assert.equal(liveDataStatus(windows, windowsState).mode, 'write');

@@ -196,6 +196,6 @@ When resolved, all User Layer files/directories (e.g. `cv.md`, `config/profile.y
 
 ### Live shared data
 
-`.career-ops-live.json` identifies an opted-in data root. `.career-ops-live-handoff.json` is its current write-transfer receipt. Keep both in the shared data root and out of Git. The clone-local `.career-ops-data` file contains that machine's path to the root. Host enrollment, write permission and the derived SQLite index stay outside the synced folder. See [live Drive setup](docs/CODEX.md#live-drive-data).
+`.career-ops-live.json` identifies an opted-in data root. `.career-ops-live-handoff.json` is its current write-transfer receipt. Keep both in the shared data root and out of Git. The clone-local `.career-ops-data` file contains that machine's path to the root and `.career-ops-workspace` contains the expected workspace ID. The ID check fails closed on a missing or different live root. Host enrollment, job leases, write permission and the derived SQLite index stay outside the synced folder. See [live Drive setup](docs/CODEX.md#live-drive-data).
 
 

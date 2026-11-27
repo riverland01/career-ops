@@ -13,7 +13,7 @@ import { join, resolve } from 'path';
 import { parseArgs } from 'util';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { resolveWorkspaceRoot, writeFileAtomic } from './tracker-utils.mjs';
 
@@ -66,19 +66,32 @@ export function applicationArtifactPaths({ reportNum, company, role, version = 1
   };
 }
 
-/** Create the JD and CV subdirectories for an application bundle. */
-export function ensureApplicationArtifactDirs(paths) {
+function withApplicationArtifactWrite(paths, extraTargets, write) {
   const dataRoot = getCareerOpsRoot();
-  const workspaceRoot = resolveWorkspaceRoot(resolveTrackerPath(dataRoot));
-  assertLiveDataWriteAllowed(dataRoot);
-  if (workspaceRoot !== dataRoot) assertLiveDataWriteAllowed(workspaceRoot);
-  for (const directory of [
+  const trackerPath = resolveTrackerPath(dataRoot);
+  const workspaceRoot = resolveWorkspaceRoot(trackerPath);
+  const directories = [
     join(paths.root, 'jd'),
     join(paths.root, 'cv', 'source'),
     paths.cv.tailored.root,
     join(paths.root, 'decision'),
-  ]) mkdirSync(directory, { recursive: true });
-  return paths;
+  ];
+  const options = { trackerPath, targets: [...directories, ...extraTargets] };
+  const releases = [];
+  try {
+    for (const root of new Set([dataRoot, workspaceRoot, resolveWorkspaceRoot(resolve(paths.root))])) {
+      releases.push(acquireLiveDataWriteLease(root, options));
+    }
+    for (const directory of directories) mkdirSync(directory, { recursive: true });
+    return write();
+  } finally {
+    while (releases.length) releases.pop()();
+  }
+}
+
+/** Create the JD and CV subdirectories for an application bundle. */
+export function ensureApplicationArtifactDirs(paths) {
+  return withApplicationArtifactWrite(paths, [], () => paths);
 }
 
 /** Write an auditable CV reuse decision beside the application artifacts. */
@@ -93,7 +106,6 @@ export function writeReuseDecision(paths, {
 }) {
   if (!DECISIONS.has(decision)) throw new Error(`decision must be one of: ${[...DECISIONS].join(', ')}`);
   if (!Array.isArray(changedSections)) throw new Error('changedSections must be an array');
-  ensureApplicationArtifactDirs(paths);
   const record = {
     schema_version: 1,
     decision,
@@ -105,8 +117,10 @@ export function writeReuseDecision(paths, {
     user_override: Boolean(userOverride),
     recorded_at: new Date().toISOString(),
   };
-  writeFileAtomic(paths.decision.reuse, `${JSON.stringify(record, null, 2)}\n`);
-  return record;
+  return withApplicationArtifactWrite(paths, [paths.decision.reuse], () => {
+    writeFileAtomic(paths.decision.reuse, `${JSON.stringify(record, null, 2)}\n`);
+    return record;
+  });
 }
 
 // --help was swallowed by parseArgs's strict mode and reported as an unknown

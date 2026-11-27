@@ -27,7 +27,7 @@ import { readFileSync, readdirSync, existsSync, mkdirSync, unlinkSync, statSync 
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import {
   looksLikeScoreCell, isSeparatorRow, isHeaderRow, resolveColumns,
   normalizeTextKey, normalizeVia,
@@ -53,7 +53,7 @@ const STATES_FILE = existsSync(join(CODE_ROOT, 'templates/states.yml'))
 
 // Ensure required directories exist (fresh setup)
 try {
-  assertLiveDataWriteAllowed(CAREER_OPS, { trackerPath: APPS_FILE, targets: [REPORTS_DIR] });
+  acquireLiveDataWriteLease(CAREER_OPS, { trackerPath: APPS_FILE, targets: [REPORTS_DIR] });
 } catch (error) {
   console.error(error.message);
   process.exit(1);

@@ -28,7 +28,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 import { reportPrefix } from './jd-capture.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -327,11 +327,12 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     throw new Error(`refusing to archive restricted destination: ${preGuard.reason}`);
   }
 
-  const context = await browser.newContext();
-  await installEgressGuard(context);
-  const page = await context.newPage();
-
+  const releaseWriteLease = acquireLiveDataWriteLease(DATA_ROOT, { targets: [JDS_DIR] });
+  let context;
   try {
+    context = await browser.newContext();
+    await installEgressGuard(context);
+    const page = await context.newPage();
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const httpStatus = response?.status() ?? 0;
 
@@ -392,7 +393,11 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     return { filename, reference, url, size: pdfBuffer.length };
 
   } finally {
-    await context.close();
+    try {
+      await context?.close();
+    } finally {
+      releaseWriteLease();
+    }
   }
 }
 
@@ -435,7 +440,7 @@ async function main() {
       results.push({ url, filename, reference, skipped: true });
     }
   } else {
-    assertLiveDataWriteAllowed(DATA_ROOT, {
+    acquireLiveDataWriteLease(DATA_ROOT, {
       trackerPath: resolveTrackerPath(DATA_ROOT),
       targets: [JDS_DIR],
     });

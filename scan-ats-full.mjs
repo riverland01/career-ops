@@ -64,6 +64,7 @@ import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { boardKey, loadDeadBoards, recordBoardResult, saveDeadBoards, shouldSkipDeadBoard } from './dead-boards.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -701,6 +702,9 @@ async function filterLive(offers) {
 
 async function main() {
   const opts = parseArgs(process.argv);
+  if (isLiveDataRoot(DATA_ROOT)) {
+    throw new Error('Use scan.mjs for a live Drive data root. The reverse ATS scanner writes local checkpoints and caches into its configured data root.');
+  }
   let checkpoint = null;
   if (opts.resume) {
     const cp = loadCheckpoint();

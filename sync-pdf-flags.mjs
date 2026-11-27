@@ -16,8 +16,9 @@
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
-import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, openTrackerTransaction } from './tracker-utils.mjs';
+import { rebuildRow, resolveTrackerPath, resolvePdfIndexPath, resolveWorkspaceRoot, openTrackerTransaction } from './tracker-utils.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 const DATA_ROOT = getCareerOpsRoot();
 const APPS_FILE = resolveTrackerPath(DATA_ROOT);
@@ -44,6 +45,17 @@ if (!existsSync(APPS_FILE)) {
   if (flags.json) console.log(JSON.stringify({ error: `No tracker found at ${APPS_FILE}`, code: 'no-tracker' }));
   else console.error(`❌ No tracker found at ${APPS_FILE}`);
   process.exit(2);
+}
+
+if (!flags.dryRun) {
+  try {
+    const root = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : resolveWorkspaceRoot(APPS_FILE);
+    acquireLiveDataWriteLease(root, { trackerPath: APPS_FILE, targets: [APPS_FILE, PDF_MANIFEST] });
+  } catch (err) {
+    if (flags.json) console.log(JSON.stringify({ error: err.message, code: 'live-data-write-blocked' }));
+    else console.error(`❌ ${err.message}`);
+    process.exit(1);
+  }
 }
 
 const manifestReports = new Set();

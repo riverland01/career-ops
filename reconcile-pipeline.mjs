@@ -21,12 +21,15 @@
  * Run: node reconcile-pipeline.mjs [--dry-run] [--state <path>] [--pipeline <path>]
  */
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync } from 'fs';
+import { readFileSync, existsSync, readdirSync, copyFileSync, realpathSync, statSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeReportLink } from './tracker-links.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { flagValue, validateFlags } from './lib/cli-flags.mjs';
+import { acquireLiveDataWriteLease, liveDataLocalFilePath } from './lib/live-data-handoff.mjs';
+import { acquirePipelineLock } from './pipeline-lock.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 
@@ -151,6 +154,19 @@ function resolvePdf(reportFile) {
 }
 
 // ---- parse pipeline.md ----
+let backupPath;
+if (!DRY_RUN) {
+  try {
+    acquireLiveDataWriteLease(CAREER_OPS, { targets: [PIPELINE_FILE] });
+    backupPath = liveDataLocalFilePath(CAREER_OPS, 'pipeline.pre-reconcile.bak') || `${PIPELINE_FILE}.pre-reconcile.bak`;
+    const pipelineLock = await acquirePipelineLock(PIPELINE_FILE);
+    process.prependOnceListener('exit', () => pipelineLock.release());
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
 const lines = readFileSync(PIPELINE_FILE, 'utf-8').split(/\r?\n/);
 
 const PENDING_RE = /^##\s+(Pendientes|Pending)\s*$/i;
@@ -295,6 +311,6 @@ if (DRY_RUN) {
   process.exit(0);
 }
 
-copyFileSync(PIPELINE_FILE, `${PIPELINE_FILE}.pre-reconcile.bak`);
-writeFileSync(PIPELINE_FILE, newContent);
-console.log(`✅ pipeline.md updated (backup: ${PIPELINE_FILE}.pre-reconcile.bak)`);
+copyFileSync(PIPELINE_FILE, backupPath);
+writeFileAtomic(PIPELINE_FILE, newContent);
+console.log(`✅ pipeline.md updated (backup: ${backupPath})`);

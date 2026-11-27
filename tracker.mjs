@@ -49,7 +49,7 @@ import {
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import {
-  assertLiveDataTrackerPath, assertLiveDataWriteAllowed, isLiveDataSharedPath, liveDataLocalFilePath,
+  assertLiveDataTrackerPath, acquireLiveDataWriteLease, isLiveDataSharedPath, liveDataLocalFilePath,
 } from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
@@ -847,7 +847,7 @@ async function exportMd(args) {
     : false;
   const sharedOutput = outPath && isLiveDataSharedPath(CAREER_OPS, outPath);
   if (sharedOutput) {
-    assertLiveDataWriteAllowed(CAREER_OPS, { trackerPath, targets: [outPath] });
+    acquireLiveDataWriteLease(CAREER_OPS, { trackerPath, targets: [outPath] });
   }
   const trackerTransaction = writesTracker
     ? await openTrackerTransaction(trackerPath)
@@ -946,7 +946,7 @@ async function deleteApp(args) {
     return;
   }
 
-  assertLiveDataWriteAllowed(CAREER_OPS, { trackerPath: MD_PATH });
+  acquireLiveDataWriteLease(CAREER_OPS, { trackerPath: MD_PATH });
   const trackerTransaction = await openTrackerTransaction(MD_PATH);
 
   let removal;

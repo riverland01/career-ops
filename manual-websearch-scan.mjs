@@ -9,15 +9,14 @@
  * extraction plus optional liveness verification.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as yaml from 'js-yaml';
 import { chromium } from 'playwright';
 import { buildLocationFilter, buildTitleFilter, persistScanOffers, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
-import { pathIsInside } from './tracker-utils.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot, isLiveDataSharedPath } from './lib/live-data-handoff.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { annotateVerification, isGuardResult } from './local-scan-policy.mjs';
@@ -448,21 +447,22 @@ async function main() {
     || path.join(live ? CODE_ROOT : dataRoot, 'batch', 'scrape-audit');
   const outputDir = path.resolve(args.out || path.join(auditRoot, `${todayIso()}-manual-websearch`));
   if (append && !verify) throw new Error('--append requires --verify; unconfirmed results will remain labeled for review');
+  const assertLocalAuditPath = (target) => {
+    if (live && isLiveDataSharedPath(dataRoot, target)) {
+      throw new Error('Keep manual scan audit output outside the live data root and its synced folder. Choose a local --out or CAREER_OPS_SCAN_AUDIT_DIR.');
+    }
+  };
+  const writeAudit = (filename, value) => {
+    const target = path.join(outputDir, filename);
+    assertLocalAuditPath(target);
+    writeFileSync(target, JSON.stringify(value, null, 2));
+  };
+  assertLocalAuditPath(outputDir);
   if (append) {
-    assertLiveDataWriteAllowed(dataRoot, {
-      targets: [pipelinePath, scanHistoryPath],
+    acquireLiveDataWriteLease(dataRoot, {
+      targets: [pipelinePath, scanHistoryPath, pipelinePath + '.pending-scan.json'],
       trackerPath: resolveTrackerPath(dataRoot),
     });
-  }
-  if (live) {
-    let ancestor = outputDir;
-    while (!existsSync(ancestor) && path.dirname(ancestor) !== ancestor) {
-      ancestor = path.dirname(ancestor);
-    }
-    const canonicalOutput = path.resolve(realpathSync(ancestor), path.relative(ancestor, outputDir));
-    if (pathIsInside(outputDir, dataRoot) || pathIsInside(canonicalOutput, realpathSync(dataRoot))) {
-      throw new Error('Keep manual scan audit output outside the live data root. Choose a local --out or CAREER_OPS_SCAN_AUDIT_DIR.');
-    }
   }
   const companyFilter = args.company ? slug(args.company) : null;
   const start = numberArg(args, 'start', 0);
@@ -539,11 +539,11 @@ async function main() {
         sourceTypes: [record.sourceType],
         warnings: pageWarnings,
       });
-      writeFileSync(path.join(outputDir, 'raw-pages.json'), JSON.stringify(rawPages, null, 2));
+      writeAudit('raw-pages.json', rawPages);
 
       const linkedSources = discovered ? [] : discoverLinkedSources(record, followLimit);
       discoveredSources.push(...linkedSources);
-      writeFileSync(path.join(outputDir, 'sources.json'), JSON.stringify(uniqueBy(discoveredSources, x => x.url), null, 2));
+      writeAudit('sources.json', uniqueBy(discoveredSources, x => x.url));
       for (const source of linkedSources) {
         if (!seenPages.has(source.url)) pending.push({ url: source.url, discovered: true });
       }
@@ -552,7 +552,7 @@ async function main() {
     }
 
     updateCoverage(coverage, company.name, { status: 'completed' });
-    writeFileSync(path.join(outputDir, 'coverage.json'), JSON.stringify([...coverage.values()], null, 2));
+    writeAudit('coverage.json', [...coverage.values()]);
   }
 
   const candidates = [];
@@ -571,13 +571,13 @@ async function main() {
   }
   const uniqueCandidates = uniqueBy(candidates, x => x.url);
   const classifiedCandidates = uniqueCandidates.map(c => classifyCandidate(c, config, titleFilter, locationFilter, existingUrls));
-  writeFileSync(path.join(outputDir, 'candidates.json'), JSON.stringify(classifiedCandidates, null, 2));
-  writeFileSync(path.join(outputDir, 'raw-candidates.json'), JSON.stringify(uniqueCandidates, null, 2));
+  writeAudit('candidates.json', classifiedCandidates);
+  writeAudit('raw-candidates.json', uniqueCandidates);
 
   const initialShortlist = classifiedCandidates.filter(x => x.keep);
   const rejectedCandidates = classifiedCandidates.filter(x => !x.keep);
-  writeFileSync(path.join(outputDir, 'shortlist-pre-detail.json'), JSON.stringify(initialShortlist, null, 2));
-  writeFileSync(path.join(outputDir, 'filtered-candidates.json'), JSON.stringify(rejectedCandidates, null, 2));
+  writeAudit('shortlist-pre-detail.json', initialShortlist);
+  writeAudit('filtered-candidates.json', rejectedCandidates);
 
   for (const row of coverage.values()) {
     const companyCandidates = classifiedCandidates.filter(c => c.company === row.company);
@@ -590,26 +590,26 @@ async function main() {
     const detail = await detailAndVerify(page, item, verify);
     const finalDetail = finalPolicyPass(detail, titleFilter, locationFilter);
     details.push(finalDetail);
-    writeFileSync(path.join(outputDir, 'details.json'), JSON.stringify(details, null, 2));
+    writeAudit('details.json', details);
     console.log(`detail: ${finalDetail.liveness?.result || 'unverified'} ${item.company} | ${finalDetail.finalTitle || item.title}`);
   }
   await browser.close();
 
   const finalShortlist = details.filter(d => d.finalKeep);
-  writeFileSync(path.join(outputDir, 'shortlist.json'), JSON.stringify(finalShortlist, null, 2));
-  writeFileSync(path.join(outputDir, 'verified-shortlist.json'), JSON.stringify(finalShortlist.filter(o => o.verification.state === 'active'), null, 2));
-  writeFileSync(path.join(outputDir, 'unconfirmed-shortlist.json'), JSON.stringify(finalShortlist.filter(o => o.verification.state === 'unconfirmed'), null, 2));
+  writeAudit('shortlist.json', finalShortlist);
+  writeAudit('verified-shortlist.json', finalShortlist.filter(o => o.verification.state === 'active'));
+  writeAudit('unconfirmed-shortlist.json', finalShortlist.filter(o => o.verification.state === 'unconfirmed'));
 
   let appended = [];
   if (append) {
     appended = await persistScanOffers(finalShortlist.map(o => ({ ...o, title: o.finalTitle || o.title, source: 'manual-websearch' })), date, { pipelinePath, scanHistoryPath });
-    writeFileSync(path.join(outputDir, 'append-summary.json'), JSON.stringify({
+    writeAudit('append-summary.json', {
       pipelinePath,
       requested: finalShortlist.length,
       appended: appended.length,
       skippedDuplicates: finalShortlist.length - appended.length,
       appendedUrls: appended.map(o => o.url),
-    }, null, 2));
+    });
   }
 
   for (const row of coverage.values()) {
@@ -620,7 +620,7 @@ async function main() {
     row.warnings = [...new Set([...row.warnings, ...buildCoverageWarnings(row)])];
     if (row.pageErrors > 0 && row.pagesOk === 0) row.status = 'failed';
   }
-  writeFileSync(path.join(outputDir, 'coverage.json'), JSON.stringify([...coverage.values()], null, 2));
+  writeAudit('coverage.json', [...coverage.values()]);
 
   const summary = {
     companies: companies.length,
@@ -636,7 +636,7 @@ async function main() {
     warnings: [...coverage.values()].flatMap(r => r.warnings.map(w => `${r.company}: ${w}`)),
     outputDir,
   };
-  writeFileSync(path.join(outputDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeAudit('summary.json', summary);
   console.log(JSON.stringify(summary, null, 2));
 }
 

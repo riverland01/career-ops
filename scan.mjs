@@ -72,7 +72,7 @@ import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTit
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { promoteKnownFragmentIdentity } from './url-key.mjs';
@@ -112,16 +112,25 @@ export const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_R
 
 const PROVIDERS_DIR = path.resolve(CODE_ROOT, 'providers');
 
-function assertScanWriteAllowed(targets, trackerPath) {
+function acquireScanWriteLease(targets, trackerPath) {
   const options = { targets, trackerPath };
-  assertLiveDataWriteAllowed(DATA_ROOT, options);
-  if (isLiveDataRoot(DATA_ROOT)) return;
-  // An explicit path may point to a marked workspace even when this checkout
-  // otherwise uses its local data root.
-  for (const root of new Set(targets.map(target => resolveWorkspaceRoot(path.resolve(target))))) {
-    if (root !== DATA_ROOT && isLiveDataRoot(root)) {
-      assertLiveDataWriteAllowed(root, options);
+  const releases = [acquireLiveDataWriteLease(DATA_ROOT, options)];
+  const release = () => {
+    while (releases.length) releases.pop()();
+  };
+  try {
+    if (!isLiveDataRoot(DATA_ROOT)) {
+      // An explicit path may point to a marked workspace from a local checkout.
+      for (const root of new Set(targets.map(target => resolveWorkspaceRoot(path.resolve(target))))) {
+        if (root !== DATA_ROOT && isLiveDataRoot(root)) {
+          releases.push(acquireLiveDataWriteLease(root, options));
+        }
+      }
     }
+    return release;
+  } catch (error) {
+    release();
+    throw error;
   }
 }
 
@@ -2412,7 +2421,7 @@ const PROCESSED_MARKERS = ['## Processed', '## Procesadas'];
 // module constant; a caller with its own lane (or a fixture) passes the path.
 export async function appendToPipeline(offers, { pipelinePath = PIPELINE_PATH } = {}) {
   if (offers.length === 0) return [];
-  assertScanWriteAllowed([pipelinePath]);
+  const releaseWriteLease = acquireScanWriteLease([pipelinePath]);
 
   return withPipelineLock(pipelinePath, async () => {
     // Auto-create with standard skeleton if missing (fresh-install guard).
@@ -2473,7 +2482,7 @@ export async function appendToPipeline(offers, { pipelinePath = PIPELINE_PATH } 
 
     atomicWriteFile(pipelinePath, text);
     return inserted;
-  });
+  }).finally(releaseWriteLease);
 }
 
 // data/scan-history.tsv has exactly the same set of concurrent writers as
@@ -2487,7 +2496,7 @@ export async function appendToPipeline(offers, { pipelinePath = PIPELINE_PATH } 
 // a malformed line quietly.
 export async function appendToScanHistory(offers, date, status = 'added', { scanHistoryPath = SCAN_HISTORY_PATH } = {}) {
   if (offers.length === 0) return;
-  assertScanWriteAllowed([scanHistoryPath]);
+  const releaseWriteLease = acquireScanWriteLease([scanHistoryPath]);
   await withPipelineLock(scanHistoryPath, () => {
     const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\n';
     const text = existsSync(scanHistoryPath) ? readFileSync(scanHistoryPath, 'utf8') : header;
@@ -2500,7 +2509,7 @@ export async function appendToScanHistory(offers, date, status = 'added', { scan
       mkdirSync(path.dirname(scanHistoryPath), { recursive: true });
       atomicWriteFile(scanHistoryPath, text + (text.endsWith('\n') ? '' : '\n') + rows.join('\n') + '\n');
     }
-  });
+  }).finally(releaseWriteLease);
 }
 
 // Durable intent + idempotent writers repair a pipeline/history partial write.
@@ -2510,7 +2519,7 @@ export async function persistScanOffers(offers, date, {
   writeHistory = appendToScanHistory,
 } = {}) {
   const journal = pipelinePath + '.pending-scan.json';
-  assertScanWriteAllowed([pipelinePath, scanHistoryPath, journal]);
+  const releaseWriteLease = acquireScanWriteLease([pipelinePath, scanHistoryPath, journal]);
   return withPipelineLock(pipelinePath + '.ingest', async () => {
     async function flush(batch) {
       const inserted = await appendToPipeline(batch.offers, { pipelinePath });
@@ -2527,7 +2536,7 @@ export async function persistScanOffers(offers, date, {
     const batch = { version: 1, scanHistoryPath, date, offers };
     atomicWriteFile(journal, JSON.stringify(batch));
     return flush(batch);
-  });
+  }).finally(releaseWriteLease);
 }
 
 // ── Company blacklist (#1742) ───────────────────────────────────────
@@ -2626,8 +2635,15 @@ export function writeRunFailureRow(status = 'failed', filePath = SCAN_RUNS_PATH)
 }
 
 export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
-  assertScanWriteAllowed([filePath]);
+  const releaseWriteLease = acquireScanWriteLease([filePath]);
+  try {
+    writeScanRunSummary(c, filePath);
+  } finally {
+    releaseWriteLease();
+  }
+}
 
+function writeScanRunSummary(c, filePath) {
   mkdirSync(path.dirname(filePath), { recursive: true });
   if (!existsSync(filePath)) writeFileSync(filePath, SCAN_RUNS_HEADER, 'utf-8');
   // The header is written only on first creation, so a release that appends or inserts a counter
@@ -2685,7 +2701,7 @@ export const PORTAL_HEALTH_HEADER = 'timestamp\tcompany\tstatus\n';
 // same file — e.g. tests/portal-health-guard.mjs's regression-cleanup path —
 // can never interleave with this append and silently discard one side.
 export async function appendPortalHealth(healthRecords, filePath = PORTAL_HEALTH_PATH) {
-  assertScanWriteAllowed([filePath]);
+  const releaseWriteLease = acquireScanWriteLease([filePath]);
   await withPortalHealthLock(filePath, async () => {
     mkdirSync(path.dirname(filePath), { recursive: true });
     if (!existsSync(filePath)) atomicWriteFile(filePath, PORTAL_HEALTH_HEADER);
@@ -2694,7 +2710,7 @@ export async function appendPortalHealth(healthRecords, filePath = PORTAL_HEALTH
       lines += [r.timestamp, r.company, r.status].join('\t') + '\n';
     }
     if (lines) appendFileSync(filePath, lines, 'utf-8');
-  });
+  }).finally(releaseWriteLease);
 }
 
 export function loadPortalHealth(filePath = PORTAL_HEALTH_PATH) {
@@ -2987,7 +3003,7 @@ async function main() {
   const effectiveAfter = resolveEffectiveAfter(postedAfter, sinceDays);
 
   if (!dryRun) {
-    assertScanWriteAllowed(
+    acquireScanWriteLease(
       [PIPELINE_PATH, SCAN_HISTORY_PATH, SCAN_RUNS_PATH, PORTAL_HEALTH_PATH],
       resolveTrackerPath(DATA_ROOT),
     );

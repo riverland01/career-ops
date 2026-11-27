@@ -34,7 +34,7 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 // Canonical posting-URL key. Kept in its own module so scan.mjs / scan-history
 // can adopt the same key later without the definitions drifting.
 import { normalizeUrl } from './url-key.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 const MERGE_TRACKER_HELP_REQUESTED = process.argv.includes('--help') || process.argv.includes('-h');
 if (MERGE_TRACKER_HELP_REQUESTED) {
@@ -147,7 +147,7 @@ function sleep(ms) {
 let trackerLock;
 try {
   if (!DRY_RUN) {
-    assertLiveDataWriteAllowed(WRITE_ROOT, {
+    acquireLiveDataWriteLease(WRITE_ROOT, {
       trackerPath: APPS_FILE,
       targets: [APPS_FILE, DATA_DIR, ADDITIONS_DIR, MERGED_DIR, PDF_INDEX_FILE],
     });

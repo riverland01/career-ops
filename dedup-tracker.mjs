@@ -10,16 +10,16 @@
  * Run: node career-ops/dedup-tracker.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
-import { dirname } from 'path';
+import { readFileSync, copyFileSync, existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import {
-  openTrackerTransaction, rebuildRow, normalizeCompany,
+  openTrackerTransaction, rebuildRow, normalizeCompany, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow, normalizeVia } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot, liveDataLocalFilePath } from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 // Support both layouts: data/applications.md (boilerplate) and applications.md
@@ -39,9 +39,6 @@ const cliArgs = process.argv.slice(2);
 
 validateFlags(cliArgs, KNOWN_FLAGS, USAGE);
 const DRY_RUN = process.argv.includes('--dry-run');
-
-// Ensure the target tracker directory exists in both normal and fixture mode.
-mkdirSync(dirname(APPS_FILE), { recursive: true });
 
 // Status advancement order (higher = more advanced in pipeline)
 // Aplicado > Rechazado because active application > terminal state
@@ -272,9 +269,13 @@ if (!existsSync(APPS_FILE)) {
 }
 
 let trackerTransaction = null;
+let backupPath;
 let COLMAP;
 if (!DRY_RUN) {
   try {
+    const root = isLiveDataRoot(CAREER_OPS) ? CAREER_OPS : resolveWorkspaceRoot(APPS_FILE);
+    acquireLiveDataWriteLease(root, { trackerPath: APPS_FILE, targets: [APPS_FILE] });
+    backupPath = liveDataLocalFilePath(root, 'dedup-applications.md.bak') || `${APPS_FILE}.bak`;
     trackerTransaction = await openTrackerTransaction(APPS_FILE);
   } catch (err) {
     console.error(`Cannot acquire tracker lock: ${err.message}`);
@@ -444,7 +445,6 @@ for (const idx of sortedRemoveIndices) {
 console.log(`\n📊 ${removed} duplicates removed`);
 
 if (!DRY_RUN && removed > 0) {
-  const backupPath = `${APPS_FILE}.bak`;
   copyFileSync(APPS_FILE, backupPath);
   trackerTransaction.replace(lines.join('\n'));
   console.log(`✅ Written to ${APPS_FILE} (backup: ${backupPath})`);

@@ -23,6 +23,7 @@ import { join } from 'path';
 import * as yaml from 'js-yaml';
 import { appendToPipeline, appendToScanHistory, loadSeenUrls, PORTALS_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -270,6 +271,9 @@ async function searchInteramt(page, keyword, isFirst) {
 // ── Main ─────────────────────────────────────────────────────────────
 
 async function main() {
+  if (isLiveDataRoot(DATA_ROOT)) {
+    throw new Error('Use a separate local data root for the Interamt scanner. Its diagnostics can write into the configured data root.');
+  }
   mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
 
   const { seen } = loadSeenUrls();

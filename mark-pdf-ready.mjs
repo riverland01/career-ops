@@ -37,7 +37,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import {
   rebuildRow, resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, CLI_EXIT, makeCliFailWith, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
@@ -112,7 +112,7 @@ if (!existsSync(APPS_FILE)) {
 if (!flags.dryRun) {
   try {
     const root = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : resolveWorkspaceRoot(APPS_FILE);
-    assertLiveDataWriteAllowed(root, { trackerPath: APPS_FILE, targets: [APPS_FILE] });
+    acquireLiveDataWriteLease(root, { trackerPath: APPS_FILE, targets: [APPS_FILE] });
   } catch (err) {
     failWith(EXIT_USAGE, 'live-data-write-blocked', err.message);
   }

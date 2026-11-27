@@ -13,7 +13,8 @@ import { fileURLToPath } from 'url';
 import * as yaml from 'js-yaml';
 import dotenv from 'dotenv';
 import { discoverPlugins, pluginRoots, pluginStatus } from './plugins/_engine.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, validateCareerOpsWorkspace } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease, assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 import { resolveExtractorMode } from './browser-extract.mjs';
 import { parseConfigByExtension } from './jsonc-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -55,7 +56,7 @@ validateFlags(argv, KNOWN_FLAGS, USAGE, { valueFlags: VALUE_FLAGS, requireOperan
 
 const targetIdx = argv.indexOf('--target');
 const projectRoot =
-  targetIdx !== -1 && argv[targetIdx + 1] ? argv[targetIdx + 1] : getCareerOpsRoot();
+  targetIdx !== -1 && argv[targetIdx + 1] ? validateCareerOpsWorkspace(argv[targetIdx + 1]) : getCareerOpsRoot();
 const JSON_OUT = argv.includes('--json');
 // --strict adds a live reachability probe of every portals.yml entry (network).
 // Opt-in so the default `npm run doctor` stays fast and fully offline.
@@ -501,13 +502,33 @@ function checkFonts() {
   return { pass: true, label: 'Fonts directory ready' };
 }
 
+let repairBlocked;
+
+function applyAutoRepair(root, target, repair) {
+  let release;
+  try {
+    release = acquireLiveDataWriteLease(root, { targets: [target] });
+  } catch (error) {
+    repairBlocked = error.message;
+    return false;
+  }
+  try {
+    repair();
+    return true;
+  } finally {
+    release();
+  }
+}
+
 function checkAutoDir(name) {
   const dirPath = join(projectRoot, name);
   if (existsSync(dirPath)) {
     return { pass: true, label: `${name}/ directory ready` };
   }
   try {
-    mkdirSync(dirPath, { recursive: true });
+    if (!applyAutoRepair(projectRoot, dirPath, () => mkdirSync(dirPath, { recursive: true }))) {
+      return { pass: false, label: `${name}/ directory missing`, fix: repairBlocked };
+    }
     return { pass: true, label: `${name}/ directory ready (auto-created)` };
   } catch {
     return {
@@ -583,7 +604,9 @@ function checkPipelineFile() {
     return { pass: true, label: 'data/pipeline.md ready' };
   }
   try {
-    writeFileSync(filePath, PIPELINE_SKELETON, 'utf-8');
+    if (!applyAutoRepair(projectRoot, filePath, () => writeFileSync(filePath, PIPELINE_SKELETON, 'utf-8'))) {
+      return { pass: false, label: 'data/pipeline.md missing', fix: repairBlocked };
+    }
     return { pass: true, label: 'data/pipeline.md ready (auto-created)' };
   } catch {
     return {
@@ -805,8 +828,9 @@ function onboardingState(root) {
     const templatePath = existsSync(rootTemplatePath) ? rootTemplatePath : join(__dirname, ...template.split('/'));
     if (!existsSync(targetPath) && existsSync(templatePath)) {
       try {
-        copyFileSync(templatePath, targetPath);
-        autoCopied.push(target);
+        if (applyAutoRepair(root, targetPath, () => copyFileSync(templatePath, targetPath))) {
+          autoCopied.push(target);
+        }
       } catch {
         // Gracefully handle read-only filesystems (e.g., CI/CD or containerized environments)
         // by leaving the file uncopied and letting onboardingNeeded/prereq checks handle it.
@@ -816,6 +840,13 @@ function onboardingState(root) {
   const missing = USER_LAYER_PREREQS
     .filter(({ path }) => !prereqPresent(root, path))
     .map(({ path }) => path);
+  if (missing.length && !repairBlocked) {
+    try {
+      assertLiveDataWriteAllowed(root);
+    } catch (error) {
+      repairBlocked = error.message;
+    }
+  }
 
   const { cli: activeCli, source: cliSource, warning: cliWarning } = resolveActiveCli();
 
@@ -823,6 +854,7 @@ function onboardingState(root) {
   const unpersonalized = unpersonalizedFiles(root);
   const bakCheck = checkTrackedBakFiles(root);
   const warnings = [
+    ...(repairBlocked ? [`Automatic setup was skipped: ${repairBlocked}`] : []),
     ...(cliWarning ? [cliWarning] : []),
     ...(mcpCheck?.warn ? [`${mcpCheck.label}\n→ ${[].concat(mcpCheck.fix || []).join('\n  ')}`] : []),
     ...(bakCheck.warn ? [`${bakCheck.label}\n→ ${[].concat(bakCheck.fix || []).join('\n  ')}`] : []),
@@ -855,6 +887,7 @@ function onboardingState(root) {
     unpersonalized,
     warnings,
     autoCopied,
+    ...(repairBlocked ? { autoRepairBlocked: true } : {}),
     plugins,
     // Only present when it happened, so existing consumers see no new key on a
     // healthy run and a broken config is impossible to read as "none enabled".

@@ -43,7 +43,7 @@ import { canonicalizeTrackerPath, getCareerOpsRoot, resolveUserCliPath } from '.
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder } from './theme-style.mjs';
 import { acquireTrackerLock, resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PDF_PAGE_MARGIN = '0.6in';
@@ -1231,8 +1231,15 @@ async function generatePDF() {
       console.error('--report is not valid with --batch. Set "reportNum" per entry in the manifest instead.');
       process.exit(1);
     }
-    assertLiveDataWriteAllowed(getCareerOpsRoot());
-    return runBatchFromManifest(batchManifestPath, { format, maxPages, strictPages, allowReorder }, trackerPath, workspaceRoot);
+    const manifestPath = resolveUserCliPath(batchManifestPath, workspaceRoot);
+    const releaseWriteLease = acquireRenderWriteLease([
+      renderDestination(`${manifestPath}.results.json`, { workspaceRoot, trackerPath }),
+    ]);
+    try {
+      return await runBatchFromManifest(manifestPath, { format, maxPages, strictPages, allowReorder }, trackerPath, workspaceRoot);
+    } finally {
+      releaseWriteLease();
+    }
   }
 
   if (!inputPath || !outputPath) {
@@ -1281,6 +1288,8 @@ async function generatePDF() {
     console.error(`Invalid format "${format}". Use: ${validFormats.join(', ')}`);
     process.exit(1);
   }
+
+  acquireRenderWriteLease([renderDestination(outputPath, { workspaceRoot, trackerPath })]);
 
   console.log(`📄 Input:  ${inputPath}`);
   console.log(`📁 Output: ${outputPath}`);
@@ -1381,8 +1390,7 @@ async function generatePDF() {
  * @param {{format: string, maxPages: number, strictPages: boolean, allowReorder: boolean}} globals
  * @returns {Promise<{ok: number, failed: number, results: Array}>}
  */
-async function runBatchFromManifest(manifestPath, globals, trackerPath, workspaceRoot) {
-  const resolvedManifest = resolveUserCliPath(manifestPath, workspaceRoot);
+async function runBatchFromManifest(resolvedManifest, globals, trackerPath, workspaceRoot) {
   const manifestDir = dirname(resolvedManifest);
 
   // Contain the manifest itself before any filesystem access: batch manifests are
@@ -1623,18 +1631,15 @@ export async function inlineLocalFonts(html) {
  * @returns {Promise<{outputPath: string, pageCount: number, size: number}>}
  */
 export async function renderHtmlToPdf(html, outputPath, opts = {}) {
-  assertRenderWriteAccess([opts]);
+  const destination = renderDestination(outputPath, opts);
+  const releaseWriteLease = acquireRenderWriteLease([destination]);
   const launchBrowser = opts.launchBrowser || ((options) => chromium.launch(options));
   let browser = null;
   try {
     browser = await launchBrowser({ headless: true });
-    return await renderInPage(browser, html, outputPath, opts);
+    return await renderInPage(browser, html, destination, opts);
   } finally {
-    if (browser) {
-      await browser.close().catch((err) => {
-        console.warn(`⚠️  Browser cleanup failed: ${err.message}`);
-      });
-    }
+    await closeRenderBrowser(browser, releaseWriteLease);
   }
 }
 
@@ -1652,7 +1657,7 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
  *
  * @param {import('playwright').Browser} browser - An open browser to render on.
  * @param {string} html - Full HTML document to render.
- * @param {string} outputPath - Absolute path to write the PDF to.
+ * @param {{outputPath: string, outputRoot: string, manifestPath: string}} destination
  * @param {{
  *   format?: 'a4'|'letter',
  *   baseDir?: string,
@@ -1667,12 +1672,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
  * }} [opts]
  * @returns {Promise<{outputPath: string, pageCount: number, size: number}>}
  */
-async function renderInPage(browser, html, outputPath, opts = {}) {
+async function renderInPage(browser, html, destination, opts = {}) {
   const format = opts.format || 'a4';
-  const outputRoot = opts.workspaceRoot || currentWorkspaceRoot();
-  const manifestPath = opts.artifactKind === 'cover-letter'
-    ? resolve(outputRoot, 'data', 'cover-letter-index.tsv')
-    : resolvePdfIndexPath(opts.trackerPath || resolveTrackerPath(outputRoot));
+  const { outputRoot, outputPath, manifestPath } = destination;
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or
   // caller-supplied baseDir choose an arbitrary directory. If the requested
@@ -1832,14 +1834,60 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
  * @param {{launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>}} [opts]
  * @returns {Promise<Array<{outputPath: string, ok: boolean, pageCount?: number, size?: number, error?: string}>>}
  */
-function assertRenderWriteAccess(entries) {
-  const roots = new Set([getCareerOpsRoot()]);
-  for (const entry of entries) roots.add(entry.workspaceRoot || currentWorkspaceRoot());
-  for (const root of roots) assertLiveDataWriteAllowed(root);
+function renderDestination(outputPath, opts) {
+  const outputRoot = opts.workspaceRoot || currentWorkspaceRoot();
+  const trackerPath = opts.trackerPath || resolveTrackerPath(outputRoot);
+  const manifestPath = opts.artifactKind === 'cover-letter'
+    ? resolve(outputRoot, 'data', 'cover-letter-index.tsv')
+    : resolvePdfIndexPath(trackerPath);
+  return { outputPath, outputRoot, trackerPath, manifestPath };
+}
+
+function acquireRenderWriteLease(destinations) {
+  const dataRoot = getCareerOpsRoot();
+  const writesByRoot = new Map();
+  for (const { outputRoot, trackerPath, outputPath, manifestPath } of destinations) {
+    for (const root of new Set([dataRoot, outputRoot])) {
+      if (!writesByRoot.has(root)) writesByRoot.set(root, new Map());
+      const byTracker = writesByRoot.get(root);
+      if (!byTracker.has(trackerPath)) byTracker.set(trackerPath, new Set());
+      byTracker.get(trackerPath).add(outputPath).add(manifestPath);
+    }
+  }
+  if (!destinations.length) writesByRoot.set(dataRoot, new Map([[undefined, new Set()]]));
+
+  const releases = [];
+  const release = () => {
+    while (releases.length) releases.pop()();
+  };
+  try {
+    for (const [root, byTracker] of writesByRoot) {
+      for (const [trackerPath, targets] of byTracker) {
+        releases.push(acquireLiveDataWriteLease(root, { trackerPath, targets: [...targets] }));
+      }
+    }
+    return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+async function closeRenderBrowser(browser, releaseWriteLease) {
+  try {
+    if (browser) {
+      await browser.close().catch((err) => {
+        console.warn(`⚠️  Browser cleanup failed: ${err.message}`);
+      });
+    }
+  } finally {
+    releaseWriteLease();
+  }
 }
 
 export async function renderBatch(entries, opts = {}) {
-  assertRenderWriteAccess(entries);
+  const destinations = entries.map(entry => renderDestination(entry.outputPath, entry));
+  const releaseWriteLease = acquireRenderWriteLease(destinations);
   const launchBrowser = opts.launchBrowser || ((options) => chromium.launch(options));
   const results = [];
   let browser = null;
@@ -1857,9 +1905,9 @@ export async function renderBatch(entries, opts = {}) {
       }
       return results;
     }
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
       try {
-        const r = await renderInPage(browser, entry.html, entry.outputPath, entry);
+        const r = await renderInPage(browser, entry.html, destinations[index], entry);
         results.push({ outputPath: entry.outputPath, ok: true, pageCount: r.pageCount, size: r.size });
       } catch (err) {
         console.error(`❌ Batch entry failed (${entry.outputPath}): ${err.message}`);
@@ -1868,11 +1916,7 @@ export async function renderBatch(entries, opts = {}) {
     }
     return results;
   } finally {
-    if (browser) {
-      await browser.close().catch((err) => {
-        console.warn(`⚠️  Browser cleanup failed: ${err.message}`);
-      });
-    }
+    await closeRenderBrowser(browser, releaseWriteLease);
   }
 }
 

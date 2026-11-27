@@ -52,6 +52,7 @@ import rippling from './providers/rippling.mjs';
 import joinProvider from './providers/join.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -1110,6 +1111,7 @@ async function main() {
   // rest of career-ops treats user files (see DATA_CONTRACT.md).
   let written = false;
   if (opts.write && fresh.length && existsSync(PORTALS_PATH)) {
+    acquireLiveDataWriteLease(DATA_ROOT, { targets: [PORTALS_PATH] });
     const current = readFileSync(PORTALS_PATH, 'utf-8');
     // Write-to-temp-then-rename: atomic on the same filesystem, so a crash
     // mid-write can't leave the user's portals.yml truncated.

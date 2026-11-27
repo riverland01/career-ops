@@ -42,7 +42,7 @@ import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -262,7 +262,7 @@ async function main() {
     try {
       if (addCv || addArticle) {
         const targets = [addCv ? CV_FILE : null, addArticle ? ARTICLE_DIGEST_FILE : null].filter(Boolean);
-        assertLiveDataWriteAllowed(CAREER_OPS, { targets });
+        acquireLiveDataWriteLease(CAREER_OPS, { targets });
       }
       if (addCv) {
         writeFileSync(CV_FILE, out.cv);

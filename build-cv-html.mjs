@@ -33,7 +33,7 @@ import { tmpdir } from 'os';
 import { stripEmptySections } from './cv-sections-core.mjs';
 import { getCareerOpsRoot, resolveUserCliPath } from './path-resolver.mjs';
 import { hasRequiredFields, validatePayload } from './lib/cv-payload-schema.mjs';
-import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -768,7 +768,7 @@ async function main() {
   const templatePath = templateArg ? resolve(templateArg) : TEMPLATE_PATH;
 
   try {
-    assertLiveDataWriteAllowed(DATA_ROOT, { targets: [absOutput] });
+    acquireLiveDataWriteLease(DATA_ROOT, { targets: [absOutput] });
   } catch (err) {
     console.error(err.message);
     process.exit(1);

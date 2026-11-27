@@ -28,7 +28,7 @@ import { parseTrackerRow, resolveColumns, extractTrackerReportNumbers } from './
 // import this file (top-level CLI, exits on load). Shared so the two cannot
 // drift — they already had (#3315 shipped a 7-entry copy of these 14).
 import { OUTCOME_MAP } from './lib/outcome-types.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import {
   normalizeCompany,
@@ -351,7 +351,7 @@ if (flags.dryRun) {
 
 try {
   const root = isLiveDataRoot(dataRoot) ? dataRoot : repoRoot;
-  assertLiveDataWriteAllowed(root, { trackerPath: appsFile, targets: [appsFile, outcomeDir] });
+  acquireLiveDataWriteLease(root, { trackerPath: appsFile, targets: [appsFile, outcomeDir] });
 } catch (err) {
   failExit(err.message, 'live-data-write-blocked', EXIT_USAGE);
 }

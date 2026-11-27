@@ -1,8 +1,39 @@
 import { resolve, dirname, join, relative, sep, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const WORKSPACE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+export function getCareerOpsWorkspacePin() {
+  if (process.env.CAREER_OPS_LIVE_WORKSPACE?.trim()) {
+    return process.env.CAREER_OPS_LIVE_WORKSPACE.trim();
+  }
+  try {
+    return readFileSync(join(__dirname, '.career-ops-workspace'), 'utf8').trim();
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new Error('Unable to read the checkout-local live workspace pin.', { cause: error });
+  }
+}
+
+export function validateCareerOpsWorkspace(dataRoot) {
+  const expected = getCareerOpsWorkspacePin();
+  if (expected === null) return dataRoot;
+  if (!WORKSPACE_ID.test(expected)) throw new Error('The live workspace pin must contain a valid workspace ID.');
+  const markerPath = join(dataRoot, '.career-ops-live.json');
+  let marker;
+  try {
+    if (!lstatSync(markerPath).isFile()) throw new Error('Workspace marker is not a regular file.');
+    marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+  } catch (error) {
+    throw new Error('Cannot verify the pinned live workspace at ' + dataRoot, { cause: error });
+  }
+  if (marker?.version !== 1 || marker.workspaceId !== expected) {
+    throw new Error('The resolved data root is not the expected live workspace: ' + dataRoot);
+  }
+  return dataRoot;
+}
 
 /**
  * Returns the resolved career-ops data directory root.
@@ -13,21 +44,18 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  */
 export function getCareerOpsRoot() {
   const env = process.env.CAREER_OPS_ROOT?.trim() || process.env.CAREER_OPS_DATA_DIR?.trim();
-  if (env) {
-    return resolve(__dirname, env);
-  }
+  if (env) return validateCareerOpsWorkspace(resolve(__dirname, env));
   const markerFile = join(__dirname, '.career-ops-data');
+  let dataRoot = __dirname;
   if (existsSync(markerFile)) {
     try {
       const content = readFileSync(markerFile, 'utf-8').trim();
-      if (content) {
-        return resolve(__dirname, content);
-      }
+      if (content) dataRoot = resolve(__dirname, content);
     } catch {
       // ignore read errors
     }
   }
-  return __dirname;
+  return validateCareerOpsWorkspace(dataRoot);
 }
 
 /** Resolve a CLI user-file argument against an external workspace. */

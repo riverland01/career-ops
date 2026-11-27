@@ -156,8 +156,59 @@ test('an unenrolled live replica rejects tracker and scan writes but permits a t
   assert.equal(manual.status, 1);
   assert.match(manual.stderr, /Keep manual scan audit output outside the live data root/);
   assert.equal(existsSync(auditDir), false);
+  const syncedSibling = join(dirname(fixture.root), 'sibling-audit');
+  const manualSibling = invoke([join(repoRoot, 'manual-websearch-scan.mjs'), `--out=${syncedSibling}`], {
+    ...fixture,
+    env: { ...fixture.env, CAREER_OPS_LIVE_SYNC_ROOT: dirname(fixture.root) },
+  });
+  assert.equal(manualSibling.status, 1);
+  assert.match(manualSibling.stderr, /Keep manual scan audit output outside the live data root/);
+  assert.equal(existsSync(syncedSibling), false);
   assert.equal(readFileSync(fixture.trackerPath, 'utf8'), fixtureTracker);
   assert.equal(existsSync(join(fixture.root, 'data', 'outcomes')), false);
+});
+
+test('PDF rendering rejects an escaping index and holds a live lease through browser cleanup', (t) => {
+  const fixture = makeFixture(t);
+  initializeLiveDataHandoff(fixture.root, {
+    stateDir: fixture.env.CAREER_OPS_LIVE_STATE_DIR, host: 'windows', peer: 'mac',
+  });
+  const output = join(fixture.root, 'output', 'fixture.pdf');
+  const escapedIndex = join(fixture.cwd, 'escaped-index.tsv');
+  const script = `
+    import assert from 'node:assert/strict';
+    import { finishLiveDataHandoff } from ${JSON.stringify(pathToFileURL(join(repoRoot, 'lib', 'live-data-handoff.mjs')).href)};
+    import { renderHtmlToPdf } from ${JSON.stringify(pathToFileURL(join(repoRoot, 'generate-pdf.mjs')).href)};
+    const root = process.env.CAREER_OPS_ROOT;
+    const output = ${JSON.stringify(output)};
+    process.env.CAREER_OPS_PDF_INDEX = ${JSON.stringify(escapedIndex)};
+    let launched = false;
+    await assert.rejects(renderHtmlToPdf('<html></html>', output, {
+      launchBrowser: async () => { launched = true; },
+    }), /outside the live data root/);
+    assert.equal(launched, false);
+    delete process.env.CAREER_OPS_PDF_INDEX;
+    const finish = () => finishLiveDataHandoff(root, { to: 'mac' });
+    let startCleanup;
+    const cleaning = new Promise(resolve => { startCleanup = resolve; });
+    let endCleanup;
+    const cleanupDone = new Promise(resolve => { endCleanup = resolve; });
+    const render = renderHtmlToPdf('<html></html>', output, {
+      launchBrowser: async () => ({
+        newPage: async () => { throw new Error('fixture page failure'); },
+        close: async () => { startCleanup(); await cleanupDone; },
+      }),
+    });
+    await cleaning;
+    assert.throws(finish, /write lease.*active/);
+    endCleanup();
+    await assert.rejects(render, /fixture page failure/);
+    assert.equal(finish().mode, 'read-only');
+  `;
+  const result = invoke(['--input-type=module', '-e', script], fixture);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(existsSync(escapedIndex), false);
+  assert.equal(existsSync(output), false);
 });
 
 test('a report reservation and release use the workspace of the explicitly selected tracker', (t) => {

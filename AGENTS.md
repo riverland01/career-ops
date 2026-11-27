@@ -21,6 +21,8 @@ The User Layer location (Data Root) is resolved dynamically using the following 
 2. **Marker File:** If no environment variable is set, a `.career-ops-data` file in the repository root containing an absolute or relative path to the user data directory is used.
 3. **Repository Default:** If neither is present, the repository root directory itself is used.
 
+A live checkout can store its expected workspace ID in the Git-ignored `.career-ops-workspace` file. A pinned checkout requires the selected Data Root to contain the same workspace ID before it accesses user files. A deliberately specified `CAREER_OPS_LIVE_WORKSPACE` takes precedence over the local pin.
+
 Resolve mode files, scripts and built-in templates against the checkout. Resolve the CV, personal configuration and mode overrides, handoffs, tracker, reports and output against the Data Root. When instructions show a relative user-layer path, anchor it to the Data Root. Before directly changing any user-layer file in a live Drive workspace, run `node live-data-handoff.mjs check` from the checkout. If it fails, keep the shared files read-only and report the blocker. Keep machine credentials, SQLite and browser logs local.
 
 **Tracker Path & Canonical Writes:**
@@ -167,6 +169,8 @@ Some users enable plugins (external integrations). If an enabled plugin ships a 
 ```bash
 node doctor.mjs --json
 ```
+
+If doctor reports `autoRepairBlocked: true`, keep this checkout read-only. A missing shared file on standby may still be syncing. Have the current writer check it before starting or repairing onboarding.
 
 Output: `{"onboardingNeeded": <bool>, "missing": [...], "unpersonalized": [...], "warnings": [...], "autoCopied": [...]}` — `missing` lists whichever of `cv.md`, `config/profile.yml`, `modes/_profile.md`, `portals.yml` are absent; `warnings` is reserved for non-blocking setup signals; `autoCopied` lists personalization files doctor copied from their templates on this run — `modes/_profile.md`, `modes/_custom.md` or `modes/_brief.md`, from `modes/_profile.template.md` / `modes/_custom.template.md` / `modes/_brief.template.md`.
 

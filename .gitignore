@@ -22,6 +22,8 @@ reports/*.md
 # Kept alongside it rather than replacing it, so update-system.mjs does not
 # re-append the original pattern as "missing".
 reports/**/*.md
+# Rendered reports and other exports can contain the same personal data.
+/reports/*
 !reports/.gitkeep
 output/*
 !output/.gitkeep
@@ -89,7 +91,10 @@ plugins.lock
 
 # Secrets (never commit — use .env.example as template)
 .env
+.env.*
+!.env.example
 /.career-ops-data
+/.career-ops-workspace
 /.career-ops-live.json
 /.career-ops-live-handoff.json
 /debug.log

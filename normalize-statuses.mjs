@@ -11,16 +11,17 @@
  * Run: node career-ops/normalize-statuses.mjs [--dry-run]
  */
 
-import { readFileSync, copyFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, copyFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import {
   openTrackerTransaction, rebuildRow,
-  loadCanonicalStates, resolveCanonicalState,
+  loadCanonicalStates, resolveCanonicalState, resolveWorkspaceRoot,
 } from './tracker-utils.mjs';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot, liveDataLocalFilePath } from './lib/live-data-handoff.mjs';
 
 // System Layer files (templates/, modes/, scripts) live in the codebase and are
 // resolved from this module's own directory; only User Layer data follows the
@@ -31,9 +32,6 @@ const CODEBASE_ROOT = dirname(fileURLToPath(import.meta.url));
 const CAREER_OPS = getCareerOpsRoot();
 const APPS_FILE = resolveTrackerPath(CAREER_OPS);
 const DRY_RUN = process.argv.includes('--dry-run');
-
-// Ensure required directories exist (fresh setup)
-mkdirSync(join(CAREER_OPS, 'data'), { recursive: true });
 
 // Canonical status mapping
 let statesCache = null;
@@ -135,8 +133,12 @@ if (!existsSync(APPS_FILE)) {
 }
 
 let trackerTransaction = null;
+let backupPath;
 if (!DRY_RUN) {
   try {
+    const root = isLiveDataRoot(CAREER_OPS) ? CAREER_OPS : resolveWorkspaceRoot(APPS_FILE);
+    acquireLiveDataWriteLease(root, { trackerPath: APPS_FILE, targets: [APPS_FILE] });
+    backupPath = liveDataLocalFilePath(root, 'normalize-applications.md.bak') || `${APPS_FILE}.bak`;
     trackerTransaction = await openTrackerTransaction(APPS_FILE);
   } catch (err) {
     console.error(`Cannot acquire tracker lock: ${err.message}`);
@@ -215,7 +217,6 @@ console.log(`\n📊 ${changes} statuses normalized`);
 
 if (!DRY_RUN && changes > 0) {
   // Backup first
-  const backupPath = `${APPS_FILE}.bak`;
   copyFileSync(APPS_FILE, backupPath);
   trackerTransaction.replace(lines.join('\n'));
   console.log(`✅ Written to ${APPS_FILE} (backup: ${backupPath})`);

@@ -23,7 +23,7 @@ import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { getCareerOpsRoot, resolveTrackerPath } from "./path-resolver.mjs";
 import { resolveWorkspaceRoot } from "./tracker-utils.mjs";
-import { assertLiveDataWriteAllowed } from "./lib/live-data-handoff.mjs";
+import { acquireLiveDataWriteLease } from "./lib/live-data-handoff.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -331,7 +331,7 @@ Usage:
   }
 
   try {
-    assertLiveDataWriteAllowed(dataRoot);
+    acquireLiveDataWriteLease(dataRoot, { trackerPath, targets: [payload.output_path] });
     const html = buildHtml(payload);
     // Cover letters are candidate-facing documents too. Reuse the CV fact
     // validator before importing Playwright or writing a PDF so a failed gate

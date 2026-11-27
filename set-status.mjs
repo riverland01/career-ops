@@ -95,7 +95,7 @@ import { fileURLToPath } from 'url';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   rebuildRow, resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, loadCanonicalStates, resolveCanonicalState,
@@ -436,7 +436,7 @@ function resolveRow(rows) {
 if (!flags.dryRun) {
   try {
     const root = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : resolveWorkspaceRoot(APPS_FILE);
-    assertLiveDataWriteAllowed(root, {
+    acquireLiveDataWriteLease(root, {
       trackerPath: APPS_FILE,
       targets: [APPS_FILE, join(dirname(APPS_FILE), 'status-log.tsv'), join(dirname(APPS_FILE), 'follow-ups.md')],
     });

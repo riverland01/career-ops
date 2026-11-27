@@ -34,14 +34,15 @@
  *   node fix-slugs.mjs --help        # show this message (-h is an alias)
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { resolve } from 'path';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { dirname, join, resolve } from 'path';
 
 import { verifyPortalsFile } from './verify-portals.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
-const DEFAULT_PORTALS_PATH = process.env.CAREER_OPS_PORTALS || 'portals.yml';
 
 const KNOWN_FLAGS = ['--apply', '--dry-run', '--file', '--fix', '--help', '-h'];
 const VALUE_FLAGS = ['--file'];
@@ -351,14 +352,20 @@ async function main() {
   const fix = args.includes('--fix') || args.includes('--apply');
   const dryRun = !fix; // default is always safe — writing requires an explicit flag
 
+  const dataRoot = getCareerOpsRoot();
   const fileVal = flagValue(args, '--file');
-  const filePath = resolve(fileVal || DEFAULT_PORTALS_PATH);
+  const filePath = resolve(fileVal || process.env.CAREER_OPS_PORTALS || join(dataRoot, 'portals.yml'));
 
   if (!existsSync(filePath)) {
     console.log(`fix-slugs: no portals file at ${filePath} — nothing to fix.`);
     return;
   }
 
+  if (fix) {
+    const fileRoot = dirname(realpathSync(filePath));
+    const writeRoot = !isLiveDataRoot(dataRoot) && isLiveDataRoot(fileRoot) ? fileRoot : dataRoot;
+    acquireLiveDataWriteLease(writeRoot, { targets: [filePath] });
+  }
   const { results } = await verifyPortalsFile(filePath);
   const rawText = readFileSync(filePath, 'utf-8');
   const { text, fixes } = computeFixes(rawText, results);

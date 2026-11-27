@@ -29,7 +29,7 @@
  *   node rank-pipeline.mjs --self-test         # in-memory suite; spawns no subprocess
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -38,6 +38,8 @@ import { sanitizeMarkdownField } from './scan.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -273,6 +275,9 @@ async function main(args) {
     console.log('No unranked pending entries. Nothing to do.');
     return 0;
   }
+  if (!dryRun) {
+    acquireLiveDataWriteLease(DATA_ROOT, { targets: [PIPELINE_PATH] });
+  }
   const selected = selectBatch(pending, limit);
   const cvExcerpt = existsSync(CV_PATH) ? readFileSync(CV_PATH, 'utf-8').slice(0, 2000) : '';
 
@@ -331,7 +336,7 @@ async function main(args) {
       const current = readFileSync(PIPELINE_PATH, 'utf-8');
       const result = applyAnnotations(current, annotations);
       written = result.written;
-      if (written) writeFileSync(PIPELINE_PATH, result.text);
+      if (written) writeFileAtomic(PIPELINE_PATH, result.text);
     });
   }
 

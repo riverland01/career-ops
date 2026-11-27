@@ -82,7 +82,7 @@ import {
 } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath as sharedResolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
-import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 
@@ -216,12 +216,12 @@ function resolveFollowupsPath(override, trackerPath) {
   return join(root, 'data/follow-ups.md');
 }
 
-function assertFollowupsWriteAllowed(followupsPath, trackerPath) {
+function acquireFollowupsWriteLease(followupsPath, trackerPath) {
   const target = resolve(followupsPath);
   const followupsRoot = resolveWorkspaceRoot(target);
   const trackerRoot = trackerPath ? resolveWorkspaceRoot(resolve(trackerPath)) : followupsRoot;
   const root = [CAREER_OPS, trackerRoot, followupsRoot].find(isLiveDataRoot) ?? trackerRoot;
-  assertLiveDataWriteAllowed(root, { trackerPath, targets: [target] });
+  return acquireLiveDataWriteLease(root, { trackerPath, targets: [target] });
 }
 
 function envInt(name, fallback) {
@@ -537,18 +537,36 @@ function appendPins(existingContent, pinLines) {
  */
 export async function withFollowupsLock(followupsPath, fn, options = {}) {
   const resolvedPath = resolveFollowupsPath(followupsPath);
-  assertFollowupsWriteAllowed(resolvedPath);
-  const lockDir = resolveLockDir(options.lockDir, resolvedPath);
-  const lock = await acquireFollowupsLock(lockDir, resolvedPath, {
-    timeoutMs: options.timeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
-    retryMs: options.retryMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_RETRY_MS', 75),
-    staleMs: options.staleMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_STALE_MS', 10 * 60_000),
-  });
+  return withFollowupsWriteLock(resolvedPath, undefined, options, fn);
+}
+
+async function withFollowupsWriteLock(followupsPath, trackerPath, options, fn) {
+  const releaseWriteLease = acquireFollowupsWriteLease(followupsPath, trackerPath);
+  let lock;
   try {
+    const lockDir = resolveLockDir(options.lockDir, followupsPath);
+    lock = await acquireFollowupsLock(lockDir, followupsPath, {
+      timeoutMs: options.timeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
+      retryMs: options.retryMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_RETRY_MS', 75),
+      staleMs: options.staleMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_STALE_MS', 10 * 60_000),
+    });
     return await fn();
   } finally {
-    lock.release();
+    try {
+      lock?.release();
+    } finally {
+      releaseWriteLease();
+    }
   }
+}
+
+function seedLockOptions(options) {
+  return {
+    lockDir: options.lockDir,
+    timeoutMs: options.lockTimeoutMs,
+    retryMs: options.lockRetryMs,
+    staleMs: options.lockStaleMs,
+  };
 }
 
 export async function seedFollowup(appNum, options = {}) {
@@ -593,15 +611,7 @@ export async function seedFollowup(appNum, options = {}) {
     return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate, dryRun: true };
   }
 
-  assertFollowupsWriteAllowed(followupsPath, trackerPath);
-  const lockDir = resolveLockDir(options.lockDir, followupsPath);
-  const lock = await acquireFollowupsLock(lockDir, followupsPath, {
-    timeoutMs: options.lockTimeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
-    retryMs: options.lockRetryMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_RETRY_MS', 75),
-    staleMs: options.lockStaleMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_STALE_MS', 10 * 60_000),
-  });
-
-  try {
+  return withFollowupsWriteLock(followupsPath, trackerPath, seedLockOptions(options), () => {
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     if (existingContent != null && isAlreadySeeded(existingContent, appNum) && !options.force) {
       return { seeded: false, appNum, pin: null, nextDate, appliedDate, appDateSource, setDate, reason: 'already-seeded' };
@@ -610,9 +620,7 @@ export async function seedFollowup(appNum, options = {}) {
     mkdirSync(dirname(followupsPath), { recursive: true });
     writeFileAtomic(followupsPath, appendPins(existingContent, [pin]));
     return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate };
-  } finally {
-    lock.release();
-  }
+  });
 }
 
 // --- Core: backfill all Applied rows ---------------------------------------
@@ -665,15 +673,7 @@ export async function seedBackfill(options = {}) {
     return { seeded, skipped, dryRun: true };
   }
 
-  assertFollowupsWriteAllowed(followupsPath, trackerPath);
-  const lockDir = resolveLockDir(options.lockDir, followupsPath);
-  const lock = await acquireFollowupsLock(lockDir, followupsPath, {
-    timeoutMs: options.lockTimeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
-    retryMs: options.lockRetryMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_RETRY_MS', 75),
-    staleMs: options.lockStaleMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_STALE_MS', 10 * 60_000),
-  });
-
-  try {
+  return withFollowupsWriteLock(followupsPath, trackerPath, seedLockOptions(options), () => {
     const existingContent = existsSync(followupsPath) ? readFileSync(followupsPath, 'utf-8') : null;
     const checkContent = existingContent ?? '';
     const seeded = [];
@@ -704,9 +704,7 @@ export async function seedBackfill(options = {}) {
     }
 
     return { seeded, skipped };
-  } finally {
-    lock.release();
-  }
+  });
 }
 
 // --- CLI ---------------------------------------------------------------
