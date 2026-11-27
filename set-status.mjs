@@ -95,13 +95,15 @@ import { fileURLToPath } from 'url';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
-  rebuildRow, resolveTrackerPath, writeFileAtomic, loadCanonicalStates, resolveCanonicalState,
+  rebuildRow, resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, loadCanonicalStates, resolveCanonicalState,
   normalizeCompany, cell, CLI_EXIT, makeCliFailWith, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
 
-const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
-const STATES_FILE = join(CAREER_OPS, 'templates/states.yml');
+const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
+const STATES_FILE = join(CODE_ROOT, 'templates/states.yml');
 
 // LOCK_TIMEOUT is not destructured here — that exit path is raised inside
 // acquireTrackerLockForCli() itself (tracker-utils.mjs), via CLI_EXIT.LOCK_TIMEOUT.
@@ -325,7 +327,8 @@ if (!newStatus) {
 
 // ── tracker access ───────────────────────────────────────────────
 
-const APPS_FILE = resolveTrackerPath(CAREER_OPS);
+const DATA_ROOT = getCareerOpsRoot();
+const APPS_FILE = resolveTrackerPath(DATA_ROOT);
 if (!existsSync(APPS_FILE)) {
   failWith(EXIT_NOT_FOUND, 'no-tracker', `No tracker found at ${APPS_FILE}`);
 }
@@ -430,6 +433,17 @@ function resolveRow(rows) {
 // Shared with mark-pdf-ready.mjs (tracker-utils.mjs): dry-run never writes,
 // so it must not hold the exclusive lock — a read-only preview should not
 // block (or be blocked by) merge-tracker or another writer.
+if (!flags.dryRun) {
+  try {
+    const root = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : resolveWorkspaceRoot(APPS_FILE);
+    assertLiveDataWriteAllowed(root, {
+      trackerPath: APPS_FILE,
+      targets: [APPS_FILE, join(dirname(APPS_FILE), 'status-log.tsv'), join(dirname(APPS_FILE), 'follow-ups.md')],
+    });
+  } catch (err) {
+    failWith(EXIT_USAGE, 'live-data-write-blocked', err.message);
+  }
+}
 const lock = await acquireTrackerLockForCli(APPS_FILE, { dryRun: flags.dryRun, failWith });
 
 let content;

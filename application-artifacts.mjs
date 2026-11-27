@@ -8,13 +8,15 @@
  * the JD, source CV, tailored CV, PDF, and reuse decision stay together.
  */
 
-import { mkdirSync, writeFileSync } from 'fs';
+import { mkdirSync } from 'fs';
 import { join, resolve } from 'path';
 import { parseArgs } from 'util';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { resolveWorkspaceRoot, writeFileAtomic } from './tracker-utils.mjs';
 
-const DEFAULT_OUTPUT_ROOT = resolve('output');
 const DECISIONS = new Set(['reuse', 'reuse-with-edits', 'regenerate']);
 
 /** Convert a user-facing label into a safe, readable path segment. */
@@ -28,7 +30,7 @@ export function slugifySegment(value, fallback = 'application') {
 }
 
 /** Return all stable paths belonging to one application artifact bundle. */
-export function applicationArtifactPaths({ reportNum, company, role, version = 1, root = DEFAULT_OUTPUT_ROOT }) {
+export function applicationArtifactPaths({ reportNum, company, role, version = 1, root }) {
   if (!/^\d+$/.test(String(reportNum ?? ''))) {
     throw new Error('reportNum must be a numeric report number');
   }
@@ -36,7 +38,8 @@ export function applicationArtifactPaths({ reportNum, company, role, version = 1
     throw new Error('version must be a positive integer');
   }
   const key = `${String(reportNum).padStart(3, '0')}-${slugifySegment(company)}-${slugifySegment(role, 'role')}`;
-  const applicationRoot = join(resolve(root), key);
+  const outputRoot = root ?? join(resolveWorkspaceRoot(resolveTrackerPath(getCareerOpsRoot())), 'output');
+  const applicationRoot = join(resolve(outputRoot), key);
   const tailoredRoot = join(applicationRoot, 'cv', 'tailored', `v${String(version).padStart(3, '0')}`);
   return {
     key,
@@ -65,6 +68,10 @@ export function applicationArtifactPaths({ reportNum, company, role, version = 1
 
 /** Create the JD and CV subdirectories for an application bundle. */
 export function ensureApplicationArtifactDirs(paths) {
+  const dataRoot = getCareerOpsRoot();
+  const workspaceRoot = resolveWorkspaceRoot(resolveTrackerPath(dataRoot));
+  assertLiveDataWriteAllowed(dataRoot);
+  if (workspaceRoot !== dataRoot) assertLiveDataWriteAllowed(workspaceRoot);
   for (const directory of [
     join(paths.root, 'jd'),
     join(paths.root, 'cv', 'source'),
@@ -98,7 +105,7 @@ export function writeReuseDecision(paths, {
     user_override: Boolean(userOverride),
     recorded_at: new Date().toISOString(),
   };
-  writeFileSync(paths.decision.reuse, `${JSON.stringify(record, null, 2)}\n`);
+  writeFileAtomic(paths.decision.reuse, `${JSON.stringify(record, null, 2)}\n`);
   return record;
 }
 
@@ -127,7 +134,7 @@ CV, PDF and reuse decision stay together.
   --company NAME   company name (required)
   --role ROLE      role title (required)
   --version N      tailored-CV version (default: 1)
-  --root DIR       output root (default: output)
+  --root DIR       output root (default: output in the tracker workspace)
   --init           create the directories as well as printing the paths
   --help, -h       show this message`;
 

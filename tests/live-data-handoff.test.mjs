@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, sep } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { rmSync } from './helpers.mjs';
+import {
+  assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
+  isLiveDataRoot, LIVE_DATA_MARKER, LIVE_DATA_RECEIPT, liveDataStatus, resumeLiveDataHandoff,
+} from '../lib/live-data-handoff.mjs';
+
+const cli = fileURLToPath(new URL('../live-data-handoff.mjs', import.meta.url));
+const trackerCli = fileURLToPath(new URL('../tracker.mjs', import.meta.url));
+const TRACKER = 'data/applications.md';
+const PDF = 'output/example.pdf';
+
+function fixture(t) {
+  const parent = realpathSync(tmpdir());
+  const temp = realpathSync(mkdtempSync(join(parent, 'career-live-handoff-')));
+  t.after(() => {
+    const child = relative(parent, temp);
+    assert.ok(child.startsWith('career-live-handoff-') && !child.includes(sep));
+    rmSync(temp, { recursive: true, force: true });
+  });
+  const windows = join(temp, 'Windows mount', 'My Drive', 'career-ops');
+  const mac = join(temp, 'Mac mount', 'My Drive', 'career-ops');
+  for (const root of [windows, mac]) {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    mkdirSync(join(root, 'output'));
+    mkdirSync(join(root, 'reports'));
+    writeFileSync(join(root, TRACKER), '# Synthetic tracker\n');
+    writeFileSync(join(root, PDF), 'fixture PDF bytes');
+  }
+  return {
+    windows, mac,
+    windowsState: { stateDir: join(temp, 'windows-local') },
+    macState: { stateDir: join(temp, 'mac-local') },
+  };
+}
+
+function syncFile(from, to, path) {
+  writeFileSync(join(to, path), readFileSync(join(from, path)));
+}
+
+test('unmarked roots retain current behavior unless the expected live workspace is pinned', (t) => {
+  const { windows, windowsState } = fixture(t);
+  assert.equal(isLiveDataRoot(windows), false);
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, windowsState));
+  assert.throws(() => assertLiveDataWriteAllowed(windows, { ...windowsState, workspaceId: 'expected' }), /expected live workspace/);
+  writeFileSync(join(windows, LIVE_DATA_MARKER), 'null');
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /Expected a JSON object/);
+});
+
+test('both computers can hand off once after exact bytes, recipient and receipt are verified', (t) => {
+  const { windows, mac, windowsState, macState } = fixture(t);
+  assert.throws(() => initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows' }), /distinct lowercase/);
+  const setup = initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  assert.equal(isLiveDataRoot(windows), true);
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, { ...windowsState, workspaceId: setup.workspaceId }));
+  syncFile(windows, mac, LIVE_DATA_MARKER);
+  enrollLiveDataHandoff(mac, { ...macState, host: 'mac' });
+  assert.throws(() => assertLiveDataWriteAllowed(mac, macState), /read-only/);
+  assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'unknown' }), /other computer/);
+
+  writeFileSync(join(windows, TRACKER), '# Changed synthetic tracker\n');
+  writeFileSync(join(windows, 'output', 'round-trip.html'), 'new linked output');
+  const transfer = finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  assert.equal(liveDataStatus(windows, windowsState).mode, 'read-only');
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /read-only/);
+  assert.throws(() => resumeLiveDataHandoff(windows, { ...windowsState, id: transfer.id }), /stale/);
+
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }), /stale/);
+  syncFile(windows, mac, LIVE_DATA_RECEIPT);
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: '00000000-0000-0000-0000-000000000000' }), /stale/);
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }), /incomplete or changed/);
+  syncFile(windows, mac, TRACKER);
+  syncFile(windows, mac, 'output/round-trip.html');
+  writeFileSync(join(mac, 'layout-conflicted-copy.md'), 'unexpected file');
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }), /layout-conflicted-copy/);
+  unlinkSync(join(mac, 'layout-conflicted-copy.md'));
+  writeFileSync(join(mac, '.DS_Store'), 'platform housekeeping');
+  assert.equal(resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }).mode, 'write');
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(mac, macState));
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }), /already active/);
+
+  unlinkSync(join(mac, PDF));
+  const returned = finishLiveDataHandoff(mac, { ...macState, to: 'windows' });
+  syncFile(mac, windows, LIVE_DATA_RECEIPT);
+  assert.throws(() => resumeLiveDataHandoff(windows, { ...windowsState, id: returned.id }), /example.pdf/);
+  unlinkSync(join(windows, PDF));
+  assert.equal(resumeLiveDataHandoff(windows, { ...windowsState, id: returned.id }).mode, 'write');
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: transfer.id }), /stale/);
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, windowsState));
+});
+
+test('incomplete operations and machine-local artifacts block release without removing the grant', (t) => {
+  const { windows, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  for (const path of ['data/pipeline.md.pending-scan.json', 'reports/003-RESERVED.md', '.env.local', '.envrc', '.career-ops-live (conflict).json']) {
+    writeFileSync(join(windows, path), 'fixture exclusion');
+    assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /pending work|machine-local|unexpected live handoff metadata/);
+    assert.equal(liveDataStatus(windows, windowsState).mode, 'write');
+    unlinkSync(join(windows, path));
+  }
+});
+
+test('approved writers cannot target another tracker, escape the live root or ignore a vanished marker', (t) => {
+  const { windows, mac, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, {
+    ...windowsState, trackerPath: join(windows, TRACKER), targets: [join(windows, 'output', 'future.pdf')],
+  }));
+  assert.throws(() => assertLiveDataWriteAllowed(windows, {
+    ...windowsState, trackerPath: join(mac, TRACKER),
+  }), /The live tracker must be/);
+  assert.throws(() => assertLiveDataWriteAllowed(windows, {
+    ...windowsState, targets: [join(mac, 'output', 'future.pdf')],
+  }), /outside the live data root/);
+  unlinkSync(join(windows, LIVE_DATA_MARKER));
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /does not match/);
+});
+
+test('a Windows junction or POSIX symlink does not bypass the live path boundaries', (t) => {
+  const { windows, mac, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const escape = join(windows, 'escape');
+  const alias = join(windowsState.stateDir, 'inside-drive');
+  try {
+    const kind = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(join(mac, 'output'), escape, kind);
+    symlinkSync(join(windows, 'data'), alias, kind);
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'ENOSYS'].includes(error.code)) throw error;
+    t.skip('Current filesystem or permissions do not allow junctions or symlinks');
+    return;
+  }
+  assert.throws(() => assertLiveDataWriteAllowed(windows, {
+    ...windowsState, targets: [join(escape, 'future.pdf')],
+  }), /outside the live data root/);
+  assert.throws(() => assertLiveDataWriteAllowed(windows, {
+    ...windowsState, stateDir: alias,
+  }), /STATE_DIR outside the synced folder/);
+  assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /plain files and directories/);
+});
+
+test('the public CLI uses the configured workspace and the per-computer state directory', (t) => {
+  const { windows, windowsState } = fixture(t);
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, CAREER_OPS_ROOT: windows, CAREER_OPS_LIVE_STATE_DIR: windowsState.stateDir },
+  });
+  assert.equal(JSON.parse(run('status').stdout).mode, 'unconfigured');
+  assert.deepEqual(JSON.parse(run('check').stdout), { ok: true });
+  const initiated = run('init', '--host', 'windows', '--peer', 'mac');
+  assert.equal(initiated.status, 0, initiated.stderr);
+  assert.equal(JSON.parse(initiated.stdout).mode, 'write');
+  assert.equal(run('check', '--target', join(windows, 'output', 'fixture.md')).status, 0);
+  const outside = run('check', '--target', join(dirname(windows), 'another-project', 'fixture.md'));
+  assert.equal(outside.status, 1);
+  assert.match(outside.stderr, /outside the live data root/);
+  const finished = run('finish', '--to', 'mac');
+  assert.equal(finished.status, 0, finished.stderr);
+  assert.equal(JSON.parse(finished.stdout).to, 'mac');
+  assert.equal(JSON.parse(run('status').stdout).mode, 'read-only');
+  const denied = run('check');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /read-only/);
+});
+
+test('read-only tracker requests use a host-local DB and shared exports and deletes require the active grant', async (t) => {
+  try {
+    await import('node:sqlite');
+  } catch {
+    t.skip('node:sqlite unavailable in this Node build');
+    return;
+  }
+  const { windows, windowsState } = fixture(t);
+  const tracker = join(windows, TRACKER);
+  const text = '# Applications\n\n' +
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n' +
+    '|---|------|---------|------|-------|--------|-----|--------|-------|\n' +
+    '| 1 | 2026-11-27 | Fixture | Engineer | 4/5 | Evaluated | — | — | — |\n';
+  writeFileSync(tracker, text);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const env = { ...process.env, CAREER_OPS_ROOT: windows, CAREER_OPS_LIVE_STATE_DIR: windowsState.stateDir };
+  delete env.CAREER_OPS_TRACKER_DB;
+  delete env.CAREER_OPS_TRACKER;
+  const run = (args, overrides = {}) => spawnSync(process.execPath, [trackerCli, ...args], {
+    encoding: 'utf8', env: { ...env, ...overrides },
+  });
+
+  const activeExport = run(['export', '--out', tracker]);
+  assert.equal(activeExport.status, 0, activeExport.stderr);
+  assert.ok(readdirSync(windowsState.stateDir).some((file) => file.endsWith('.bak')));
+  assert.equal(existsSync(tracker + '.bak'), false);
+  finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+
+  const check = run(['sync', '--check']);
+  assert.equal(check.status, 0, check.stderr);
+  assert.match(check.stderr, /no index written/);
+  const query = run(['query', '--json']);
+  assert.equal(query.status, 0, query.stderr);
+  assert.match(query.stdout, /Fixture/);
+  assert.ok(readdirSync(windowsState.stateDir).some((file) => file.endsWith('-applications.db')));
+  assert.equal(existsSync(join(windows, 'data', 'applications.db')), false);
+  assert.equal(run(['delete', '--num', '1', '--dry-run']).status, 0);
+
+  for (const db of [join(windows, 'data', 'misplaced.db'), join(dirname(windows), 'sibling.db')]) {
+    const misplaced = run(['query', '--json'], { CAREER_OPS_TRACKER_DB: db });
+    assert.equal(misplaced.status, 1);
+    assert.match(misplaced.stderr, /outside the synced folder/);
+    assert.equal(existsSync(db), false);
+  }
+  const explicitLocal = join(windowsState.stateDir, 'explicit.db');
+  const localQuery = run(['query', '--json'], { CAREER_OPS_TRACKER_DB: explicitLocal });
+  assert.equal(localQuery.status, 0, localQuery.stderr);
+  assert.equal(existsSync(explicitLocal), true);
+
+  const before = readFileSync(tracker, 'utf8');
+  const deletion = run(['delete', '--num', '1']);
+  assert.equal(deletion.status, 1);
+  assert.match(deletion.stderr, /read-only/);
+  for (const out of [tracker, join(windows, 'output', 'denied-export.md')]) {
+    const forbidden = run(['export', '--out', out]);
+    assert.equal(forbidden.status, 1);
+    assert.match(forbidden.stderr, /read-only/);
+  }
+  assert.equal(readFileSync(tracker, 'utf8'), before);
+  assert.equal(existsSync(join(windows, 'output', 'denied-export.md')), false);
+  const hostExport = join(windowsState.stateDir, 'local-export.md');
+  const permitted = run(['export', '--out', hostExport]);
+  assert.equal(permitted.status, 0, permitted.stderr);
+  assert.match(readFileSync(hostExport, 'utf8'), /Fixture/);
+});

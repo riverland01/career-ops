@@ -48,6 +48,9 @@ import {
   canonicalizeTrackerPath, openTrackerTransaction, writeFileAtomic,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import {
+  assertLiveDataTrackerPath, assertLiveDataWriteAllowed, isLiveDataSharedPath, liveDataLocalFilePath,
+} from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 const MD_PATH = resolveTrackerPath(CAREER_OPS);
@@ -81,7 +84,9 @@ const MD_PATH = resolveTrackerPath(CAREER_OPS);
  * @returns {string} Absolute or relative path to the derived index.
  */
 function dbPath() {
-  const path = process.env.CAREER_OPS_TRACKER_DB
+  const override = process.env.CAREER_OPS_TRACKER_DB;
+  const path = override === ':memory:' ? override
+    : liveDataLocalFilePath(CAREER_OPS, 'applications.db', override) || override
     || (MD_PATH.endsWith('.md') ? MD_PATH.slice(0, -3) + '.db' : MD_PATH + '.db');
   // SQLite must never open the source of truth itself (an explicit
   // CAREER_OPS_TRACKER_DB could point both names at the same file). Checked here
@@ -840,6 +845,10 @@ async function exportMd(args) {
   const writesTracker = outPath
     ? canonicalizeTrackerPath(outPath) === trackerPath
     : false;
+  const sharedOutput = outPath && isLiveDataSharedPath(CAREER_OPS, outPath);
+  if (sharedOutput) {
+    assertLiveDataWriteAllowed(CAREER_OPS, { trackerPath, targets: [outPath] });
+  }
   const trackerTransaction = writesTracker
     ? await openTrackerTransaction(trackerPath)
     : null;
@@ -896,8 +905,11 @@ async function exportMd(args) {
     }
     // Never silently clobber — whatever was there is backed up first.
     if (existsSync(writeTarget)) {
-      copyFileSync(writeTarget, writeTarget + '.bak');
-      console.error(`Existing ${outPath} backed up to ${outPath}.bak`);
+      const backupName = 'tracker-export-' + createHash('sha256').update(canonicalizeTrackerPath(writeTarget)).digest('hex') + '.bak';
+      const backupPath = sharedOutput ? liveDataLocalFilePath(CAREER_OPS, backupName) : writeTarget + '.bak';
+      mkdirSync(dirname(backupPath), { recursive: true });
+      copyFileSync(writeTarget, backupPath);
+      console.error('Existing ' + outPath + ' backed up to ' + backupPath);
     }
     if (trackerTransaction) trackerTransaction.replace(out);
     else writeFileAtomic(outPath, out);
@@ -934,6 +946,7 @@ async function deleteApp(args) {
     return;
   }
 
+  assertLiveDataWriteAllowed(CAREER_OPS, { trackerPath: MD_PATH });
   const trackerTransaction = await openTrackerTransaction(MD_PATH);
 
   let removal;
@@ -973,6 +986,7 @@ async function main() {
     console.log('See the header comment of this file for examples, or docs/SCRIPTS.md.');
     process.exit(command ? 1 : 0);
   }
+  assertLiveDataTrackerPath(CAREER_OPS, MD_PATH);
   await fn(args);
 }
 

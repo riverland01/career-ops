@@ -28,6 +28,7 @@ import { parseTrackerRow, resolveColumns, extractTrackerReportNumbers } from './
 // import this file (top-level CLI, exits on load). Shared so the two cannot
 // drift — they already had (#3315 shipped a 7-entry copy of these 14).
 import { OUTCOME_MAP } from './lib/outcome-types.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { roleFuzzyMatch } from './role-matcher.mjs';
 import {
   normalizeCompany,
@@ -39,11 +40,12 @@ import {
 import { resolveOutcomeDir } from './lib/outcome-dir.mjs';
 import { parsePdfIndex } from './find.mjs';
 import { findCaptureForReport } from './jd-capture.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
-const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
+const CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const NODE = process.execPath;
-const SET_STATUS_SCRIPT = join(CAREER_OPS, 'set-status.mjs');
-const ARCHIVE_POSTING_SCRIPT = join(CAREER_OPS, 'archive-posting.mjs');
+const SET_STATUS_SCRIPT = join(CODE_ROOT, 'set-status.mjs');
+const ARCHIVE_POSTING_SCRIPT = join(CODE_ROOT, 'archive-posting.mjs');
 
 const EXIT_OK = 0;
 const EXIT_USAGE = 1;
@@ -142,7 +144,8 @@ if (!outcomeConfig) {
   failExit(`Invalid outcome_type "${rawOutcomeType}". Valid types: ${validTypes}`, 'invalid-outcome', EXIT_USAGE);
 }
 
-const appsFile = resolveTrackerPath(CAREER_OPS);
+const dataRoot = getCareerOpsRoot();
+const appsFile = resolveTrackerPath(dataRoot);
 if (!existsSync(appsFile)) {
   failExit(`Tracker not found at ${appsFile}`, 'tracker-not-found', EXIT_NOT_FOUND);
 }
@@ -346,6 +349,12 @@ if (flags.dryRun) {
   process.exit(EXIT_OK);
 }
 
+try {
+  const root = isLiveDataRoot(dataRoot) ? dataRoot : repoRoot;
+  assertLiveDataWriteAllowed(root, { trackerPath: appsFile, targets: [appsFile, outcomeDir] });
+} catch (err) {
+  failExit(err.message, 'live-data-write-blocked', EXIT_USAGE);
+}
 mkdirSync(outcomeDir, { recursive: true });
 
 // 1. Snapshot submitted CV
@@ -422,8 +431,8 @@ if (!resolvedPostingPath) {
 if (!resolvedPostingPath && targetUrl) {
   try {
     execFileSync(NODE, [ARCHIVE_POSTING_SCRIPT, targetUrl, `--company=${matchedRow.company}`, `--role=${matchedRow.role}`, `--report=${matchedRow.num}`], {
-      cwd: CAREER_OPS,
-      env: process.env,
+      cwd: CODE_ROOT,
+      env: { ...process.env, CAREER_OPS_ROOT: repoRoot, CAREER_OPS_TRACKER: appsFile },
       stdio: 'ignore',
       timeout: 45000,
     });
@@ -503,7 +512,11 @@ if (matchedRow.role) {
 
 let setStatusResult = null;
 try {
-  const statusOutput = execFileSync(NODE, setStatusArgs, { cwd: CAREER_OPS, env: process.env, encoding: 'utf-8' });
+  const statusOutput = execFileSync(NODE, setStatusArgs, {
+    cwd: CODE_ROOT,
+    env: { ...process.env, CAREER_OPS_TRACKER: appsFile },
+    encoding: 'utf-8',
+  });
   setStatusResult = JSON.parse(statusOutput);
 } catch (err) {
   failExit(`Tracker update via set-status.mjs failed: ${err.message}`, 'tracker-update-failed', 1);

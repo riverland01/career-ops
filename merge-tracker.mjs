@@ -34,6 +34,7 @@ import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerL
 // Canonical posting-URL key. Kept in its own module so scan.mjs / scan-history
 // can adopt the same key later without the definitions drifting.
 import { normalizeUrl } from './url-key.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 const MERGE_TRACKER_HELP_REQUESTED = process.argv.includes('--help') || process.argv.includes('-h');
 if (MERGE_TRACKER_HELP_REQUESTED) {
@@ -53,6 +54,7 @@ Options:
 // through CAREER_OPS_ROOT / CAREER_OPS_DATA_DIR / .career-ops-data.
 const CAREER_OPS_CODE_ROOT = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
+const DATA_DIR = join(DATA_ROOT, 'data');
 // Support both layouts: data/applications.md (boilerplate) and applications.md
 // (original). CAREER_OPS_TRACKER overrides the path (used by tests and
 // non-standard layouts). Resolution lives in tracker-utils.mjs so every tracker
@@ -111,6 +113,8 @@ const TRACKER_LOCK_DIR = trackerLockDirFor(APPS_FILE);
 // siblings live — they disagreed before #2471.
 const REPORTS_ROOT = resolveWorkspaceRoot(APPS_FILE);
 const PDF_INDEX_FILE = resolvePdfIndexPath(APPS_FILE);
+const WRITE_ROOT = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : REPORTS_ROOT;
+const LIVE_DRY_RUN = DRY_RUN && isLiveDataRoot(WRITE_ROOT);
 
 /**
  * Normalize report links before writing them into the tracker file.
@@ -124,10 +128,6 @@ const PDF_INDEX_FILE = resolvePdfIndexPath(APPS_FILE);
  * @returns {string} Markdown report link relative to the tracker file.
  */
 const normalizeReportLink = (reportField) => normalizeLink(reportField, TRACKER_DIR, REPORTS_ROOT);
-
-// Ensure required directories exist (fresh setup)
-mkdirSync(join(DATA_ROOT, 'data'), { recursive: true });
-mkdirSync(ADDITIONS_DIR, { recursive: true });
 
 /**
  * Pause the async merge flow for a fixed number of milliseconds.
@@ -146,15 +146,25 @@ function sleep(ms) {
 
 let trackerLock;
 try {
-  trackerLock = await acquireTrackerLock(TRACKER_LOCK_DIR, {
-    timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
-    retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
-    staleMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_STALE_MS) || 10 * 60_000,
-    tracker: APPS_FILE,
-  });
-  process.once('exit', () => trackerLock?.release());
-  if (trackerLock.waitMs > 0 || trackerLock.staleRecovered) {
-    console.log(`🔒 Tracker merge lock acquired (wait_ms=${trackerLock.waitMs} | attempts=${trackerLock.attempts} | stale_recovered=${trackerLock.staleRecovered})`);
+  if (!DRY_RUN) {
+    assertLiveDataWriteAllowed(WRITE_ROOT, {
+      trackerPath: APPS_FILE,
+      targets: [APPS_FILE, DATA_DIR, ADDITIONS_DIR, MERGED_DIR, PDF_INDEX_FILE],
+    });
+  }
+  if (!LIVE_DRY_RUN) {
+    mkdirSync(DATA_DIR, { recursive: true });
+    mkdirSync(ADDITIONS_DIR, { recursive: true });
+    trackerLock = await acquireTrackerLock(TRACKER_LOCK_DIR, {
+      timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
+      retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
+      staleMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_STALE_MS) || 10 * 60_000,
+      tracker: APPS_FILE,
+    });
+    process.once('exit', () => trackerLock?.release());
+    if (trackerLock.waitMs > 0 || trackerLock.staleRecovered) {
+      console.log(`🔒 Tracker merge lock acquired (wait_ms=${trackerLock.waitMs} | attempts=${trackerLock.attempts} | stale_recovered=${trackerLock.staleRecovered})`);
+    }
   }
 } catch (err) {
   console.error(`❌ ${err.message}`);
@@ -1203,7 +1213,7 @@ for (const line of appLines) {
 if (BACKFILL_URLS) {
   if (COLMAP.url == null) {
     console.error('❌ --backfill-urls: this tracker has no URL column. Add a `URL` header column first (additive), then re-run.');
-    trackerLock.release();
+    trackerLock?.release();
     process.exit(1);
   }
   let filled = 0, noReport = 0, noUrl = 0, already = 0;
@@ -1252,7 +1262,7 @@ if (BACKFILL_URLS) {
     writeFileAtomic(APPS_FILE, backfilled.join('\n'));
     console.log(`✅ Backfill URLs: ${summary}.`);
   }
-  trackerLock.release();
+  trackerLock?.release();
   process.exit(0);
 }
 // Full set of numbers already on the tracker (#1704). Deliberately broader than
@@ -1293,7 +1303,7 @@ if (!existsSync(ADDITIONS_DIR)) {
   if (moved > 0) console.log(`🔢 Sorted tracker by # ascending (${moved} row(s) repositioned).`);
   if ((pdfSynced > 0 || moved > 0) && !DRY_RUN) writeFileAtomic(APPS_FILE, appLines.join('\n'));
   if (DRY_RUN) console.log('(dry-run — no changes written)');
-  trackerLock.release();
+  trackerLock?.release();
   process.exit(0);
 }
 
@@ -1307,7 +1317,7 @@ if (tsvFiles.length === 0) {
   if (moved > 0) console.log(`🔢 Sorted tracker by # ascending (${moved} row(s) repositioned).`);
   if ((pdfSynced > 0 || moved > 0) && !DRY_RUN) writeFileAtomic(APPS_FILE, appLines.join('\n'));
   if (DRY_RUN) console.log('(dry-run — no changes written)');
-  trackerLock.release();
+  trackerLock?.release();
   process.exit(0);
 }
 
@@ -1781,7 +1791,7 @@ if (newLines.length > 0) {
     console.error(`     ${header}`);
     console.error(`     ${separator}`);
     for (const line of newLines) console.error(`   not merged: ${line}`);
-    trackerLock.release();
+    trackerLock?.release();
     process.exit(1);
   }
   appLines.splice(insertIdx, 0, ...newLines);
@@ -1807,7 +1817,7 @@ if (!DRY_RUN) {
 
 console.log(`\n📊 Summary: +${added} added, 🔄${updated} updated, ⏭️${skipped} skipped${failedAdditions.length ? `, ❌${failedAdditions.length} NOT merged` : ''}`);
 if (DRY_RUN) console.log('(dry-run — no changes written)');
-trackerLock.release();
+trackerLock?.release();
 
 // Sync PDF flags (idempotent; uses its own lock/transaction)
 if (!DRY_RUN) {

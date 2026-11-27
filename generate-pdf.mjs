@@ -36,17 +36,16 @@
 import { chromium } from 'playwright';
 import { resolve, dirname, relative, sep, isAbsolute, basename } from 'path';
 import { readFile } from 'fs/promises';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot } from './path-resolver.mjs';
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder } from './theme-style.mjs';
-import { resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRoot } from './tracker-utils.mjs';
+import { acquireTrackerLock, resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const trackerPath = resolveTrackerPath(getCareerOpsRoot());
-const workspaceRoot = resolveWorkspaceRoot(trackerPath);
 const PDF_PAGE_MARGIN = '0.6in';
 
 // Canonical tracker workspace: realpath so a symlinked ancestor (e.g. macOS
@@ -54,32 +53,21 @@ const PDF_PAGE_MARGIN = '0.6in';
 // When CAREER_OPS_TRACKER points at another workspace, that workspace—not the
 // installed script directory—is the safe boundary for input and output.
 //
-// Derived at USE time, not frozen at import (#3162, root-caused occurrence 6):
-// the root reads CAREER_OPS_TRACKER, and a sibling test that legitimately sets
-// that variable for its own fixture — and correctly restores it afterwards —
-// still poisoned this module for the whole process if the import happened to
-// land inside that window. A `const` cannot un-read an env var, so the guard
-// then compared perfectly valid repo paths against another test's temp dir and
-// refused to write, intermittently and only under the full suite. Memoized on
-// the variable's own value: same cost as the const while nothing changes, and
-// self-correcting the moment it does. Same defect class as #3159.
-let __rootCache = { key: null, root: null, canonical: null };
-function refreshRootCache() {
-  const key = process.env.CAREER_OPS_TRACKER || '';
-  if (__rootCache.key !== key) {
-    // Always re-derive: falling back to the import-time const when the variable
-    // is unset would hand back the very value the poisoned import froze.
-    const root = resolveWorkspaceRoot(resolveTrackerPath(__dirname));
-    __rootCache = { key, root, canonical: realpathSync(root) };
-  }
-  return __rootCache;
+// Resolve at use time so both the data-root setting and a tracker override
+// follow the operation that owns them, even if another caller imported earlier.
+function currentWorkspaceRoot() {
+  return resolveWorkspaceRoot(resolveTrackerPath(getCareerOpsRoot()));
 }
-// Two accessors on purpose, so each call site keeps the exact semantics it had:
-// the containment guard compares canonical forms (a symlinked ancestor must not
-// read as an escape), while the manifest/output helpers work in the lexical form
-// the rest of the module and its callers use.
-function currentWorkspaceRoot() { return refreshRootCache().root; }
-function canonicalWorkspaceRoot() { return refreshRootCache().canonical; }
+
+function resolveCliPath(pathValue, workspaceRoot) {
+  const candidate = resolve(pathValue);
+  const fromWorkspace = relative(workspaceRoot, candidate);
+  const insideWorkspace = fromWorkspace !== '..' && !fromWorkspace.startsWith(`..${sep}`)
+    && !isAbsolute(fromWorkspace);
+  if (isAbsolute(pathValue) || workspaceRoot === __dirname || insideWorkspace
+      || /(^|[\\/])\.\.([\\/]|$)/.test(pathValue)) return candidate;
+  return resolve(workspaceRoot, pathValue);
+}
 
 /**
  * Assert that an already-resolved absolute path stays inside the tracker workspace,
@@ -94,10 +82,11 @@ function canonicalWorkspaceRoot() { return refreshRootCache().canonical; }
  *
  * @param {string} absPath - Already-resolved absolute candidate path.
  * @param {string} label - 'input' | 'output', used in the thrown message.
+ * @param {string} workspaceRoot - Root selected for this operation.
  * @returns {string} absPath unchanged when contained.
  * @throws {Error} when the canonical path escapes the tracker workspace.
  */
-function assertInsideWorkspace(absPath, label) {
+function assertInsideWorkspace(absPath, label, workspaceRoot) {
   let probe = absPath;
   const tail = [];
   while (!existsSync(probe)) {
@@ -121,7 +110,7 @@ function assertInsideWorkspace(absPath, label) {
       + ` (${/** @type {any} */ (err)?.code || 'realpath failed'} on ${probe}): ${absPath}`,
     );
   }
-  const workspace = canonicalWorkspaceRoot();
+  const workspace = realpathSync(workspaceRoot);
   const rel = relative(workspace, canonical);
   if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
     // #3162: an intermittent macOS-CI-only hit of this branch happens on paths
@@ -135,9 +124,6 @@ function assertInsideWorkspace(absPath, label) {
   }
   return absPath;
 }
-
-// Ensure output directory exists (fresh setup)
-mkdirSync(resolve(workspaceRoot, 'output'), { recursive: true });
 
 /**
  * Normalize text for ATS compatibility by converting problematic Unicode.
@@ -1167,36 +1153,35 @@ export function injectPrintPageCss(html, format = 'a4') {
  * CVs supersede stale entries). The file is gitignored: it references
  * gitignored output/ artifacts and is meaningless on another machine.
  */
-function updatePDFManifest(reportNum, pdfPath, htmlPath, format) {
-  const manifestPath = resolvePdfIndexPath(trackerPath);
-  const toRel = (p) => relative(workspaceRoot, p).split(sep).join('/');
-  const relPDF = toRel(pdfPath);
+async function updatePDFManifest(manifestPath, workspaceRoot, reportNum, pdfPath, htmlPath, format) {
+  const relPDF = workspaceRelativeManifestPath(pdfPath, workspaceRoot);
   const relHTML = workspaceRelativeManifestPath(htmlPath, workspaceRoot);
   const date = new Date().toISOString().slice(0, 10);
   // "008" and "8" are the same report — zero-padded report-link form vs
   // unpadded tracker-# form. Normalize so replacement rows match.
   const normKey = (s) => (s || '').trim().replace(/^0+(?=\d)/, '');
 
-  let lines = [];
-  if (existsSync(manifestPath)) {
-    lines = readFileSync(manifestPath, 'utf-8').split('\n').filter((line) => {
-      if (!line.trim() || line.startsWith('#')) return false;
-      const fields = line.split('\t');
-      if (fields[1] === relPDF) return false;
-      if (reportNum && normKey(fields[0]) === normKey(reportNum)) return false;
-      return true;
-    });
+  const lock = await acquireTrackerLock(trackerLockDirFor(canonicalizeTrackerPath(manifestPath)));
+  try {
+    const lines = existsSync(manifestPath)
+      ? readFileSync(manifestPath, 'utf-8').split('\n').filter((line) => {
+        if (!line.trim() || line.startsWith('#')) return false;
+        const fields = line.split('\t');
+        if (fields[1] === relPDF) return false;
+        if (reportNum && normKey(fields[0]) === normKey(reportNum)) return false;
+        return true;
+      })
+      : [];
+    lines.push([reportNum || '', relPDF, relHTML, format, date].join('\t'));
+    mkdirSync(dirname(manifestPath), { recursive: true });
+    writeFileAtomic(
+      manifestPath,
+      '# report\tpdf\thtml\tformat\tdate — written by generate-pdf.mjs, do not edit\n' +
+        lines.join('\n') + '\n'
+    );
+  } finally {
+    lock.release();
   }
-
-  lines.push([reportNum || '', relPDF, relHTML, format, date].join('\t'));
-
-  mkdirSync(dirname(manifestPath), { recursive: true });
-  writeFileSync(
-    manifestPath,
-    '# report\tpdf\thtml\tformat\tdate — written by generate-pdf.mjs, do not edit\n' +
-      lines.join('\n') + '\n'
-  );
-  return relPDF;
 }
 
 /**
@@ -1207,6 +1192,8 @@ function updatePDFManifest(reportNum, pdfPath, htmlPath, format) {
  */
 async function generatePDF() {
   const args = process.argv.slice(2);
+  const trackerPath = resolveTrackerPath(getCareerOpsRoot());
+  const workspaceRoot = resolveWorkspaceRoot(trackerPath);
   let skipFactCheck = false;
 
   // Parse arguments
@@ -1254,7 +1241,8 @@ async function generatePDF() {
       console.error('--report is not valid with --batch. Set "reportNum" per entry in the manifest instead.');
       process.exit(1);
     }
-    return runBatchFromManifest(batchManifestPath, { format, maxPages, strictPages, allowReorder });
+    assertLiveDataWriteAllowed(getCareerOpsRoot());
+    return runBatchFromManifest(batchManifestPath, { format, maxPages, strictPages, allowReorder }, trackerPath, workspaceRoot);
   }
 
   if (!inputPath || !outputPath) {
@@ -1278,8 +1266,8 @@ async function generatePDF() {
     process.exit(1);
   }
 
-  inputPath = resolve(inputPath);
-  outputPath = resolve(outputPath);
+  inputPath = resolveCliPath(inputPath, workspaceRoot);
+  outputPath = resolveCliPath(outputPath, workspaceRoot);
 
   // Path-traversal guard: keep the PDF write inside the tracker-owned workspace
   // so a crafted output argument cannot escape into another user's directory.
@@ -1287,7 +1275,7 @@ async function generatePDF() {
   // from outside the repo used to falsely refuse in-repo outputs — and, worse,
   // would have allowed writes anywhere under an arbitrary cwd.
   try {
-    assertInsideWorkspace(inputPath, 'input');
+    assertInsideWorkspace(inputPath, 'input', workspaceRoot);
   } catch (err) {
     console.error(`Refusing to write the PDF outside the tracker workspace: ${err.message}`);
     process.exit(1);
@@ -1353,7 +1341,11 @@ async function generatePDF() {
     // module is genuinely missing in a real workspace this throws and the render
     // fails, which is the correct direction to fail for a fact gate.
     const { assertFacts } = await import('./verify-cv-facts.mjs');
-    const factCheck = assertFacts(html, { label: basename(inputPath) });
+    const factCheck = assertFacts(html, {
+      label: basename(inputPath),
+      sourcePaths: ['cv.md', 'article-digest.md'].map((file) => resolve(workspaceRoot, file)),
+      configPath: resolve(workspaceRoot, 'config', 'cv-facts.json'),
+    });
     // Ahead of the verdict, because it qualifies it: with no config the phrase
     // lists are empty, so a "passed" below covers metrics and facts only.
     if (factCheck.configMissing) {
@@ -1372,6 +1364,8 @@ async function generatePDF() {
     baseDir: dirname(inputPath),
     reportNum,
     inputPath,
+    trackerPath,
+    workspaceRoot,
     maxPages,
     strictPages,
     styleTokens: readStyleTokens(resolve(workspaceRoot, 'config', 'profile.yml')),
@@ -1397,8 +1391,8 @@ async function generatePDF() {
  * @param {{format: string, maxPages: number, strictPages: boolean, allowReorder: boolean}} globals
  * @returns {Promise<{ok: number, failed: number, results: Array}>}
  */
-async function runBatchFromManifest(manifestPath, globals) {
-  const resolvedManifest = resolve(manifestPath);
+async function runBatchFromManifest(manifestPath, globals, trackerPath, workspaceRoot) {
+  const resolvedManifest = resolveCliPath(manifestPath, workspaceRoot);
   const manifestDir = dirname(resolvedManifest);
 
   // Contain the manifest itself before any filesystem access: batch manifests are
@@ -1406,7 +1400,7 @@ async function runBatchFromManifest(manifestPath, globals) {
   // the project marks a malformed/tampered invocation. Reject before reading the
   // manifest or writing its <manifest>.results.json sibling below.
   try {
-    assertInsideWorkspace(resolvedManifest, 'batch manifest');
+    assertInsideWorkspace(resolvedManifest, 'batch manifest', workspaceRoot);
   } catch (err) {
     console.error(`❌ ${err.message}`);
     process.exit(1);
@@ -1479,7 +1473,7 @@ async function runBatchFromManifest(manifestPath, globals) {
       // the tracker workspace even through a symlinked ancestor. A batch
       // manifest that escapes the workspace is malformed/tampered and is
       // recorded as a per-entry failure rather than read or written.
-      assertInsideWorkspace(entryInput, 'input');
+      assertInsideWorkspace(entryInput, 'input', workspaceRoot);
       if (!isWorkspaceOutputPath(entryOutput, workspaceRoot)) {
         throw new Error(`output escapes the tracker workspace: ${entryOutput}`);
       }
@@ -1500,6 +1494,8 @@ async function runBatchFromManifest(manifestPath, globals) {
         baseDir: dirname(entryInput),
         reportNum: entryReport,
         inputPath: entryInput,
+        trackerPath,
+        workspaceRoot,
         maxPages: globals.maxPages,
         strictPages: globals.strictPages,
       });
@@ -1526,8 +1522,8 @@ async function runBatchFromManifest(manifestPath, globals) {
   try {
     // resolvedManifest is already contained, so this sibling is too; assert
     // explicitly so the write can never land outside the workspace.
-    assertInsideWorkspace(resultsPath, 'batch results');
-    writeFileSync(resultsPath, JSON.stringify(results, null, 2) + '\n');
+    assertInsideWorkspace(resultsPath, 'batch results', workspaceRoot);
+    writeFileAtomic(resultsPath, JSON.stringify(results, null, 2) + '\n');
     console.log(`🔗 Batch results: ${resultsPath}`);
   } catch (err) {
     console.error(`⚠️  Could not write batch results manifest: ${err.message}`);
@@ -1628,6 +1624,8 @@ export async function inlineLocalFonts(html) {
  *   reportNum?: string,
  *   inputPath?: string,
  *   workspaceRoot?: string,
+ *   trackerPath?: string,
+ *   artifactKind?: 'cover-letter',
  *   maxPages?: number,
  *   strictPages?: boolean,
  *   launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>
@@ -1635,6 +1633,7 @@ export async function inlineLocalFonts(html) {
  * @returns {Promise<{outputPath: string, pageCount: number, size: number}>}
  */
 export async function renderHtmlToPdf(html, outputPath, opts = {}) {
+  assertRenderWriteAccess([opts]);
   const launchBrowser = opts.launchBrowser || ((options) => chromium.launch(options));
   let browser = null;
   try {
@@ -1669,6 +1668,9 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
  *   baseDir?: string,
  *   reportNum?: string,
  *   inputPath?: string,
+ *   workspaceRoot?: string,
+ *   trackerPath?: string,
+ *   artifactKind?: 'cover-letter',
  *   maxPages?: number,
  *   strictPages?: boolean,
  *   styleTokens?: object
@@ -1677,7 +1679,10 @@ export async function renderHtmlToPdf(html, outputPath, opts = {}) {
  */
 async function renderInPage(browser, html, outputPath, opts = {}) {
   const format = opts.format || 'a4';
-  const outputRoot = opts.workspaceRoot || workspaceRoot;
+  const outputRoot = opts.workspaceRoot || currentWorkspaceRoot();
+  const manifestPath = opts.artifactKind === 'cover-letter'
+    ? resolve(outputRoot, 'data', 'cover-letter-index.tsv')
+    : resolvePdfIndexPath(opts.trackerPath || resolveTrackerPath(outputRoot));
   const requestedBaseDir = resolve(opts.baseDir || outputRoot);
   // Temporary HTML is an output too: never let an external input path or
   // caller-supplied baseDir choose an arbitrary directory. If the requested
@@ -1703,7 +1708,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
   // properties so the templates' var(--x, <default>) reads pick them up (#1837).
   // No `style:` block → no tokens → byte-identical output. Both the CV path and
   // the cover-letter path flow through here, so both are themed from one place.
-  const styleTokens = opts.styleTokens ?? readStyleTokens();
+  const styleTokens = opts.styleTokens ?? readStyleTokens(resolve(outputRoot, 'config', 'profile.yml'));
   html = injectThemeStyle(html, styleTokens);
 
   html = injectPrintPageCss(html, format);
@@ -1765,7 +1770,7 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
     // Write PDF only after rendering has completed. Renderer cleanup still runs
     // if an injected browser fails before producing a buffer.
-    await writeFile(outputPath, pdfBuffer);
+    writeFileAtomic(outputPath, pdfBuffer);
 
     // Read the root page-tree count so page-like text in streams is ignored.
     const pageCount = countRenderedPdfPages(pdfBuffer);
@@ -1782,8 +1787,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
     console.log(`📦 Size: ${(pdfBuffer.length / 1024).toFixed(1)} KB`);
 
     try {
-      updatePDFManifest(reportNum, outputPath, inputPath, format);
-      console.log(`🔗 Manifest: data/pdf-index.tsv updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
+      await updatePDFManifest(manifestPath, outputRoot, reportNum, outputPath, inputPath, format);
+      console.log(`🔗 Manifest: ${manifestPath} updated${reportNum ? ` (report ${reportNum})` : ' (no --report given)'}`);
     } catch (err) {
       // The PDF itself succeeded — never fail the run over manifest bookkeeping.
       console.error(`⚠️  Manifest update failed: ${err.message}`);
@@ -1837,7 +1842,14 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
  * @param {{launchBrowser?: (options: {headless: boolean}) => Promise<import('playwright').Browser>}} [opts]
  * @returns {Promise<Array<{outputPath: string, ok: boolean, pageCount?: number, size?: number, error?: string}>>}
  */
+function assertRenderWriteAccess(entries) {
+  const roots = new Set([getCareerOpsRoot()]);
+  for (const entry of entries) roots.add(entry.workspaceRoot || currentWorkspaceRoot());
+  for (const root of roots) assertLiveDataWriteAllowed(root);
+}
+
 export async function renderBatch(entries, opts = {}) {
+  assertRenderWriteAccess(entries);
   const launchBrowser = opts.launchBrowser || ((options) => chromium.launch(options));
   const results = [];
   let browser = null;

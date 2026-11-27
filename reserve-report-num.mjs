@@ -22,17 +22,16 @@ import {
 } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, resolve } from 'path';
-import { fileURLToPath } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import {
   extractTrackerReportNumbers, parseTrackerRow, resolveColumns,
 } from './tracker-parse.mjs';
 import {
-  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, trackerLockDirFor,
+  acquireTrackerLock, canonicalizeTrackerPath, resolveTrackerPath, resolveWorkspaceRoot, trackerLockDirFor,
 } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
-const ROOT = getCareerOpsRoot();
 const MAX_SENTINEL_AGE_MS = 4 * 60 * 60 * 1000;
 const MAX_RETRIES = 50;
 const MAX_COUNT = 50;
@@ -46,16 +45,19 @@ export function formatReportNumber(num) {
   return String(num).padStart(3, '0');
 }
 
-function reportsDirFor(options = {}) {
-  return resolve(options.reportsDir
-    || process.env.CAREER_OPS_REPORTS_DIR
-    || join(options.rootDir || ROOT, 'reports'));
-}
-
-function trackerPathFor(options = {}) {
-  return options.trackerPath
+function reservationPaths(options) {
+  const dataRoot = options.rootDir || getCareerOpsRoot();
+  const trackerPath = options.trackerPath
     ? canonicalizeTrackerPath(options.trackerPath)
-    : resolveTrackerPath(options.rootDir || ROOT);
+    : resolveTrackerPath(dataRoot);
+  const workspace = resolveWorkspaceRoot(trackerPath);
+  const reportsDir = resolve(options.reportsDir
+    || process.env.CAREER_OPS_REPORTS_DIR
+    || join(options.rootDir || workspace, 'reports'));
+  const reportsRoot = dirname(reportsDir);
+  const root = [dataRoot, workspace, reportsRoot].find(isLiveDataRoot) ?? workspace;
+  assertLiveDataWriteAllowed(root, { trackerPath, targets: [reportsDir] });
+  return { trackerPath, reportsDir };
 }
 
 // A bare date file is not a report. `scan-ats-full.mjs --md-out reports/` writes
@@ -172,8 +174,7 @@ export async function reserveReportNumbers(count = 1, options = {}) {
     throw new RangeError(`Reservation count must be an integer from 1 to ${MAX_COUNT}`);
   }
 
-  const reportsDir = reportsDirFor(options);
-  const trackerPath = trackerPathFor(options);
+  const { reportsDir, trackerPath } = reservationPaths(options);
   mkdirSync(reportsDir, { recursive: true });
 
   const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
@@ -226,7 +227,6 @@ export async function reserveReportNumbers(count = 1, options = {}) {
  * uses force mode as an explicit administrative cleanup path.
  */
 export async function releaseReportNumbers(numbers, options = {}) {
-  const reportsDir = reportsDirFor(options);
   const values = Array.isArray(numbers) ? numbers : [numbers];
   for (const num of values) {
     if (!Number.isSafeInteger(num) || num < 1) {
@@ -236,9 +236,9 @@ export async function releaseReportNumbers(numbers, options = {}) {
   const force = options.force === true;
   const token = options.reservationToken || numbers?.[RESERVATION_TOKEN];
   if (!force && !token) throw new Error('Reservation ownership token is required for release');
+  const { reportsDir, trackerPath } = reservationPaths(options);
   if (!existsSync(reportsDir)) return 0;
 
-  const trackerPath = trackerPathFor(options);
   const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
     timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
     retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
@@ -258,10 +258,9 @@ export async function releaseReportNumbers(numbers, options = {}) {
 
 /** Remove reservation sentinels older than the configured TTL. */
 export async function gcStaleReportReservations(options = {}) {
-  const reportsDir = reportsDirFor(options);
+  const { reportsDir, trackerPath } = reservationPaths(options);
   if (!existsSync(reportsDir)) return 0;
 
-  const trackerPath = trackerPathFor(options);
   const lock = await acquireTrackerLock(trackerLockDirFor(trackerPath), {
     timeoutMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_TIMEOUT_MS) || 60_000,
     retryMs: Number(process.env.CAREER_OPS_TRACKER_LOCK_RETRY_MS) || 75,
@@ -353,18 +352,18 @@ async function runCli() {
     }
   }
 
-  try {
-    const numbers = await reserveReportNumbers(count, options);
-    process.stdout.write(count === 1
-      ? `${formatReportNumber(numbers[0])}\n`
-      : `${formatReportNumber(numbers[0])}-${formatReportNumber(numbers[numbers.length - 1])}\n`);
-    return 0;
-  } catch (err) {
-    process.stderr.write(`reserve-report-num: ${err.message}\n`);
-    return 1;
-  }
+  const numbers = await reserveReportNumbers(count, options);
+  process.stdout.write(count === 1
+    ? `${formatReportNumber(numbers[0])}\n`
+    : `${formatReportNumber(numbers[0])}-${formatReportNumber(numbers[numbers.length - 1])}\n`);
+  return 0;
 }
 
 if (isMainModule(import.meta.url)) {
-  process.exitCode = await runCli();
+  try {
+    process.exitCode = await runCli();
+  } catch (err) {
+    process.stderr.write(`reserve-report-num: ${err.message}\n`);
+    process.exitCode = 1;
+  }
 }

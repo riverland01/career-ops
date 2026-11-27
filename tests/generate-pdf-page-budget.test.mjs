@@ -54,6 +54,7 @@ copyFileSync(join(ROOT, 'path-resolver.mjs'), join(sandbox, 'path-resolver.mjs')
 // it the copy dies with ERR_MODULE_NOT_FOUND before parsing an argument.
 mkdirSync(join(sandbox, 'lib'), { recursive: true });
 copyFileSync(join(ROOT, 'lib', 'is-main-module.mjs'), join(sandbox, 'lib', 'is-main-module.mjs'));
+copyFileSync(join(ROOT, 'lib', 'live-data-handoff.mjs'), join(sandbox, 'lib', 'live-data-handoff.mjs'));
 
 // theme-style.mjs and tracker-utils.mjs both `import * as yaml from 'js-yaml'`,
 // which resolves by walking up into the repo's node_modules -- from the
@@ -301,6 +302,37 @@ try {
     pass('generate-pdf follows the tracker workspace and explicit manifest override');
   } else {
     fail(`generate-pdf ignored redirected workspace paths: ${redirected.output.trim()}`);
+  }
+
+  const sharedRoot = join(sandbox, 'shared-data');
+  const sharedPdf = join(sharedRoot, 'output', 'shared.pdf');
+  const sharedIndex = join(sharedRoot, 'data', 'pdf-index.tsv');
+  const coverIndex = join(sharedRoot, 'data', 'cover-letter-index.tsv');
+  mkdirSync(join(sharedRoot, 'data'), { recursive: true });
+  copyFileSync(input, join(sharedRoot, 'fixture.html'));
+  writeFileSync(join(sharedRoot, 'data', 'applications.md'), '# Applications\n', 'utf8');
+  const sharedEnv = { CAREER_OPS_ROOT: sharedRoot, CAREER_OPS_TRACKER: '', CAREER_OPS_PDF_INDEX: '' };
+  const shared = runPdf(['fixture.html', 'output/shared.pdf', '--report=008'], sharedEnv);
+  const cvIndex = existsSync(sharedIndex) ? readFileSync(sharedIndex, 'utf8') : '';
+  if (shared.status === 0 && existsSync(sharedPdf) && cvIndex.includes('008\toutput/shared.pdf\tfixture.html\t')) {
+    pass('generate-pdf CLI resolves relative arguments and the CV index inside CAREER_OPS_ROOT');
+  } else {
+    fail(`generate-pdf CLI ignored the external data root: ${shared.output.trim()}`);
+  }
+
+  const coverPdf = join(sharedRoot, 'output', 'cover.pdf');
+  const cover = spawnSync(NODE, ['--input-type=module', '--eval', `
+    const { renderHtmlToPdf } = await import(${JSON.stringify(pathToFileURL(script).href)});
+    await renderHtmlToPdf('<html><body>Cover fixture</body></html>', ${JSON.stringify(coverPdf)}, {
+      reportNum: '8', artifactKind: 'cover-letter',
+    });
+  `], { cwd: sandbox, env: { ...process.env, ...sharedEnv }, encoding: 'utf8', timeout: 30_000 });
+  if (cover.status === 0 && existsSync(coverPdf) && existsSync(coverIndex)
+    && readFileSync(coverIndex, 'utf8').includes('8\toutput/cover.pdf\t')
+    && existsSync(sharedIndex) && readFileSync(sharedIndex, 'utf8') === cvIndex) {
+    pass('a cover letter is report-linked without changing the same report’s CV index');
+  } else {
+    fail(`cover rendering changed the CV index or lost its report link: ${cover.stdout ?? ''}${cover.stderr ?? ''}`);
   }
 
   const linkedOutput = join(sandbox, 'linked-output');

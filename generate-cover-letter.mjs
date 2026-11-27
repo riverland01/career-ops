@@ -14,16 +14,18 @@
  * (renderHtmlToPdf is imported lazily inside main).
  */
 
-import { readFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, existsSync } from "fs";
 import { dirname, resolve, join, relative, isAbsolute } from "path";
 import { fileURLToPath } from "url";
 import { parseArgs } from "util";
 import { assertFacts } from "./verify-cv-facts.mjs";
 import { resolveTemplate } from "./cv-templates.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { getCareerOpsRoot, resolveTrackerPath } from "./path-resolver.mjs";
+import { resolveWorkspaceRoot } from "./tracker-utils.mjs";
+import { assertLiveDataWriteAllowed } from "./lib/live-data-handoff.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const OUTPUT_ROOT = resolve(__dirname, "output");
 
 /**
  * Resolve a requested cover-letter output path.
@@ -34,16 +36,16 @@ const OUTPUT_ROOT = resolve(__dirname, "output");
  * are rejected instead of being silently flattened to `output/<basename>`.
  *
  * @param {string} raw - Caller-supplied --out / payload.output_path value.
- * @returns {string} Absolute path inside OUTPUT_ROOT.
+ * @returns {string} Absolute path inside the selected workspace's output/.
  */
-export function safeOutputPath(raw) {
+export function safeOutputPath(raw, outputRoot = resolve(resolveWorkspaceRoot(resolveTrackerPath(getCareerOpsRoot())), "output")) {
   if (raw == null || String(raw).trim() === "") {
     throw new Error("Refusing to write the cover letter outside output/: (empty path)");
   }
   const trimmed = String(raw).trim();
 
   const asWritten = resolve(trimmed);
-  if (containedInOutput(asWritten)) return asWritten;
+  if (containedInOutput(asWritten, outputRoot)) return asWritten;
 
   // Absolute paths and any `..` segment already chose a location; if that
   // location is not inside output/, refuse instead of rewriting to a basename.
@@ -59,15 +61,15 @@ export function safeOutputPath(raw) {
     : posix.startsWith("output/")
       ? posix.slice("output/".length)
       : posix;
-  const candidate = resolve(OUTPUT_ROOT, relativeToRoot);
-  if (containedInOutput(candidate)) return candidate;
+  const candidate = resolve(outputRoot, relativeToRoot);
+  if (containedInOutput(candidate, outputRoot)) return candidate;
 
   throw new Error(`Refusing to write the cover letter outside output/: ${raw}`);
 }
 
-/** True when absPath is a file (not output/ itself) still inside OUTPUT_ROOT. */
-function containedInOutput(absPath) {
-  const rel = relative(OUTPUT_ROOT, absPath);
+/** True when absPath is a file (not output/ itself) still inside outputRoot. */
+function containedInOutput(absPath, outputRoot) {
+  const rel = relative(outputRoot, absPath);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
@@ -287,12 +289,23 @@ Usage:
   --payload   Path to the JSON payload file (required)
   --out       Override output path from payload (optional)
   --format    Override output PDF page format (letter|a4, default: a4)
-  --report    Link the PDF to a tracker report number in data/pdf-index.tsv
+  --report    Link the PDF to a tracker report number in data/cover-letter-index.tsv
 `);
     process.exit(args.help ? 0 : 1);
   }
 
-  const payloadPath = resolve(args.payload);
+  if (args.report && !/^\d+$/.test(args.report)) {
+    console.error("ERROR: --report requires a numeric report number");
+    process.exit(1);
+  }
+  const dataRoot = getCareerOpsRoot();
+  const trackerPath = resolveTrackerPath(dataRoot);
+  const workspaceRoot = resolveWorkspaceRoot(trackerPath);
+  const outputRoot = resolve(workspaceRoot, "output");
+  const workspacePayload = resolve(workspaceRoot, args.payload);
+  const payloadPath = workspaceRoot !== __dirname && existsSync(workspacePayload)
+    ? workspacePayload
+    : resolve(args.payload);
   if (!existsSync(payloadPath)) {
     console.error(`ERROR: payload file not found: ${payloadPath}`);
     process.exit(1);
@@ -307,24 +320,27 @@ Usage:
   if (!payload.output_path) {
     const company = (payload.letter?.company || "company").toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const role    = (payload.letter?.role_title || "role").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30);
-    payload.output_path = join(OUTPUT_ROOT, `${company}-${role}-cover.pdf`);
+    payload.output_path = join(outputRoot, `${company}-${role}-cover.pdf`);
   } else {
     try {
-      payload.output_path = safeOutputPath(payload.output_path);
+      payload.output_path = safeOutputPath(payload.output_path, outputRoot);
     } catch (err) {
       console.error(err.message);
       process.exit(1);
     }
   }
 
-  if (!existsSync(OUTPUT_ROOT)) mkdirSync(OUTPUT_ROOT, { recursive: true });
-
   try {
+    assertLiveDataWriteAllowed(dataRoot);
     const html = buildHtml(payload);
     // Cover letters are candidate-facing documents too. Reuse the CV fact
     // validator before importing Playwright or writing a PDF so a failed gate
     // cannot leave behind a misleading artifact.
-    const factCheck = assertFacts(html, { label: "cover letter" });
+    const factCheck = assertFacts(html, {
+      label: "cover letter",
+      sourcePaths: ["cv.md", "article-digest.md"].map((file) => resolve(workspaceRoot, file)),
+      configPath: resolve(workspaceRoot, "config", "cv-facts.json"),
+    });
     // Ahead of the verdict, because it qualifies it: with no config the phrase
     // lists are empty, so a silent gate here covers metrics and facts only.
     if (factCheck.configMissing) {
@@ -344,6 +360,9 @@ Usage:
       format: args.format || "a4",
       reportNum: args.report,
       inputPath: payloadPath,
+      workspaceRoot,
+      trackerPath,
+      artifactKind: "cover-letter",
     });
     console.log(`\nCover letter PDF: ${payload.output_path}`);
   } catch (err) {

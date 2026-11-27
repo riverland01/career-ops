@@ -35,14 +35,12 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { dirname } from 'path';
-import { fileURLToPath } from 'url';
 import { extractTrackerReportNumbers, resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import {
-  rebuildRow, resolveTrackerPath, writeFileAtomic, CLI_EXIT, makeCliFailWith, acquireTrackerLockForCli,
+  rebuildRow, resolveTrackerPath, resolveWorkspaceRoot, writeFileAtomic, CLI_EXIT, makeCliFailWith, acquireTrackerLockForCli,
 } from './tracker-utils.mjs';
-
-const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
 
 // LOCK_TIMEOUT is not destructured here — that exit path is raised inside
 // acquireTrackerLockForCli() itself (tracker-utils.mjs), via CLI_EXIT.LOCK_TIMEOUT.
@@ -102,7 +100,8 @@ const targetReportNum = parseInt(reportSelector, 10);
 
 // ── tracker access ───────────────────────────────────────────────
 
-const APPS_FILE = resolveTrackerPath(CAREER_OPS);
+const DATA_ROOT = getCareerOpsRoot();
+const APPS_FILE = resolveTrackerPath(DATA_ROOT);
 if (!existsSync(APPS_FILE)) {
   failWith(EXIT_NOT_FOUND, 'no-tracker', `No tracker found at ${APPS_FILE}`);
 }
@@ -110,6 +109,14 @@ if (!existsSync(APPS_FILE)) {
 // Shared with set-status.mjs (tracker-utils.mjs): dry-run never writes, so it
 // must not hold the exclusive lock — a read-only preview should not block
 // (or be blocked by) merge-tracker or another writer.
+if (!flags.dryRun) {
+  try {
+    const root = isLiveDataRoot(DATA_ROOT) ? DATA_ROOT : resolveWorkspaceRoot(APPS_FILE);
+    assertLiveDataWriteAllowed(root, { trackerPath: APPS_FILE, targets: [APPS_FILE] });
+  } catch (err) {
+    failWith(EXIT_USAGE, 'live-data-write-blocked', err.message);
+  }
+}
 const lock = await acquireTrackerLockForCli(APPS_FILE, { dryRun: flags.dryRun, failWith });
 
 let content;

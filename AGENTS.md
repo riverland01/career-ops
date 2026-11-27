@@ -21,6 +21,8 @@ The User Layer location (Data Root) is resolved dynamically using the following 
 2. **Marker File:** If no environment variable is set, a `.career-ops-data` file in the repository root containing an absolute or relative path to the user data directory is used.
 3. **Repository Default:** If neither is present, the repository root directory itself is used.
 
+Resolve mode files, scripts and built-in templates against the checkout. Resolve the CV, personal configuration and mode overrides, handoffs, tracker, reports and output against the Data Root. When instructions show a relative user-layer path, anchor it to the Data Root. Before directly changing any user-layer file in a live Drive workspace, run `node live-data-handoff.mjs check` from the checkout. If it fails, keep the shared files read-only and report the blocker. Keep machine credentials, SQLite and browser logs local.
+
 **Tracker Path & Canonical Writes:**
 - **Explicit override:** `CAREER_OPS_TRACKER` environment variable overrides the applications tracker file path. Relative paths are resolved relative to the repository root directory.
 - **Reading:** If no override is set, reading resolves to `{DATA_ROOT}/data/applications.md` if it exists; otherwise falls back to `{DATA_ROOT}/applications.md`.

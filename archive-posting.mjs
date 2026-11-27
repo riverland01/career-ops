@@ -27,7 +27,8 @@ import { writeFile, readFile } from 'fs/promises';
 import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 import { reportPrefix } from './jd-capture.mjs';
 import { rejectPrivateOrInvalid, validateUrlSecurity } from './liveness-browser.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
@@ -370,6 +371,7 @@ export async function archiveUrl(browser, url, { company: companyHint, role: rol
     const outputPath = join(JDS_DIR, filename);
     const reference = `local:jds/${filename}`;
 
+    assertLiveDataWriteAllowed(DATA_ROOT, { targets: [outputPath] });
     console.log(`   Output:  jds/${filename}`);
 
     mkdirSync(JDS_DIR, { recursive: true });
@@ -433,6 +435,10 @@ async function main() {
       results.push({ url, filename, reference, skipped: true });
     }
   } else {
+    assertLiveDataWriteAllowed(DATA_ROOT, {
+      trackerPath: resolveTrackerPath(DATA_ROOT),
+      targets: [JDS_DIR],
+    });
     // Sequential — project convention: never Playwright in parallel
     const browser = await chromium.launch({ headless: true });
     try {

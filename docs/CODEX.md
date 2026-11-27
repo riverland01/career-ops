@@ -46,3 +46,22 @@ codex exec "Run career-ops tracker mode and summarize the current statuses."
 - If your Codex environment exposes slash commands, the shared `/career-ops` router semantics still apply.
 - If it does not, use the same mode names through prompts or `codex exec`.
 - Browser-heavy flows such as `scan`, `pipeline`, and `apply` still depend on Playwright browser tools being available in the active agent setup.
+
+## Live Drive data
+
+Use a local Git checkout on each computer and an explicit, private Drive data folder. Install Node and Playwright in each checkout. Open the checkout as the primary Codex Local project and attach the available-offline data folder as a secondary folder. Put the actual absolute path in that checkout's `.career-ops-data` file. Test from each OS using disposable data before granting that computer write access.
+
+Keep `.env`, `.mcp.json`, raw scan audits, browser profiles, backup snapshots, `.git` and SQLite outside Drive. `CAREER_OPS_SCAN_AUDIT_DIR` can point the manual scanner's audit output to a local directory. Use `--chrome-path="<absolute executable path>"` only when a custom browser is needed. When using the tracker SQLite index with a live data root, keep any `CAREER_OPS_TRACKER_DB` override outside it.
+
+Initialize only on the designated writer after its disposable-data pilot passes. After the peer passes its pilot, configure its local checkout and enroll it on that machine. Enrollment keeps it read-only until the first verified handoff.
+
+```sh
+node live-data-handoff.mjs init --host windows --peer mac
+node live-data-handoff.mjs enroll --host mac
+```
+
+Run `node live-data-handoff.mjs status` to inspect the current state. Pin the workspace ID in the environment as `CAREER_OPS_LIVE_WORKSPACE` when launching Codex or scheduling writers to catch misdirected root configuration. The shared root should contain the canonical `data/applications.md`. `node live-data-handoff.mjs check` must pass before any direct writes from a Codex session.
+
+When switching computers, stop local writers and finish or reconcile any interrupted operation. Save your narrative handoff using relative data paths. Run `node live-data-handoff.mjs finish --to mac` on Windows, or `finish --to windows` on the Mac. Wait for Drive to finish syncing on both computers, then run `node live-data-handoff.mjs resume --id <exact-id>` on the named recipient, using the ID from the outgoing command. The receiver verifies that the file set and SHA-256 hashes match before enabling guarded writes.
+
+Continue using one writer at a time, including direct edits and other apps. The helper gates integrated commands. Stop any running writer yourself before a transfer. Pilot optional batch or dashboard writers separately before using them with this configuration. If the host is offline or a transfer fails, retain the last verified copy and keep the standby read-only while you reconcile the source. Keep an independent, periodic data backup.

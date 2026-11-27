@@ -72,6 +72,22 @@ try {
     throw new Error('nested application paths were not preserved as repo-relative manifest entries');
   }
 
+  const sharedRoot = join(root, 'shared-data');
+  const initialized = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../application-artifacts.mjs', import.meta.url)),
+    '--report', '8', '--company', 'Acme', '--role', 'Engineer', '--init',
+  ], {
+    cwd: root,
+    env: { ...process.env, CAREER_OPS_ROOT: sharedRoot, CAREER_OPS_TRACKER: '' },
+    encoding: 'utf8',
+  });
+  const expectedRoot = join(sharedRoot, 'output', '008-acme-engineer');
+  if (initialized.status !== 0 || JSON.parse(initialized.stdout).root !== expectedRoot
+    || !existsSync(expectedRoot) || existsSync(join(root, 'output'))) {
+    throw new Error(`bundle initialization did not stay in the external data root: ${initialized.stderr}`);
+  }
+  console.log('  ✅ application bundle CLI defaults to output/ under CAREER_OPS_ROOT');
+
   const cli = spawnSync(process.execPath, [
     fileURLToPath(new URL('../application-artifacts.mjs', import.meta.url)),
     '--report', 'bad', '--company', 'Acme', '--role', 'Engineer', '--init',

@@ -65,13 +65,14 @@ import { mergeProviderPlugins } from './plugins/_engine.mjs';
 import { classifyFetchError } from './verify-portals.mjs';
 import { fingerprintText, findCrossListings } from './fingerprint-core.mjs';
 import { resolveColumns, parseTrackerRow, normalizeTextKey } from './tracker-parse.mjs';
-import { normalizeCompany } from './tracker-utils.mjs';
+import { normalizeCompany, resolveWorkspaceRoot } from './tracker-utils.mjs';
 import { normalizeCompanyName } from './invite-match.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { compileKeyword, compilePositiveKeyword, compileContentKeyword, buildTitleFilter } from './title-keywords.mjs';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
 import { withPortalHealthLock } from './portal-health-lock.mjs';
 import { localToday } from './lib/local-today.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { printScanSummaryHeader } from './lib/scan-summary-marker.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { promoteKnownFragmentIdentity } from './url-key.mjs';
@@ -89,7 +90,7 @@ try {
 const parseYaml = yaml.load;
 
 // ── Config ──────────────────────────────────────────────────────────
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
 
@@ -109,8 +110,20 @@ const PROFILE_PATH = process.env.CAREER_OPS_PROFILE || path.join(DATA_ROOT, 'con
 export const SCAN_HISTORY_PATH = process.env.CAREER_OPS_SCAN_HISTORY || path.join(DATA_ROOT, 'data/scan-history.tsv');
 export const PIPELINE_PATH = process.env.CAREER_OPS_PIPELINE || path.join(DATA_ROOT, 'data/pipeline.md');
 
-const APPLICATIONS_PATH = path.join(DATA_ROOT, 'data/applications.md');
 const PROVIDERS_DIR = path.resolve(CODE_ROOT, 'providers');
+
+function assertScanWriteAllowed(targets, trackerPath) {
+  const options = { targets, trackerPath };
+  assertLiveDataWriteAllowed(DATA_ROOT, options);
+  if (isLiveDataRoot(DATA_ROOT)) return;
+  // An explicit path may point to a marked workspace even when this checkout
+  // otherwise uses its local data root.
+  for (const root of new Set(targets.map(target => resolveWorkspaceRoot(path.resolve(target))))) {
+    if (root !== DATA_ROOT && isLiveDataRoot(root)) {
+      assertLiveDataWriteAllowed(root, options);
+    }
+  }
+}
 
 // No directory creation at import time (#3159). Every writer below creates its
 // own parent before its first write — scan-history (appendToScanHistory),
@@ -1635,7 +1648,7 @@ export function collectSeenUrls(sources = {}, policy = {}, { extraTokensFor } = 
 export function loadSeenUrls(policy = {}, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   pipelinePath = PIPELINE_PATH,
-  applicationsPath = APPLICATIONS_PATH,
+  applicationsPath = resolveTrackerPath(DATA_ROOT),
   extraTokensFor,
 } = {}) {
   return collectSeenUrls({
@@ -2115,11 +2128,10 @@ function readIfExists(filePath) {
  *
  * The two leading positional parameters are unchanged, so existing callers keep
  * working. The extra sources are injectable via the trailing options object: the
- * module-level paths are relative to `process.cwd()`, so a test that passes only a
- * sandbox tracker would otherwise pick up the developer's real scan-history and
- * pipeline (CI only avoids this because those files are gitignored).
+ * defaults use the configured data root, so a caller that passes a separate
+ * tracker can also override the corresponding scan history and pipeline.
  *
- * @param {string} [appsPath=APPLICATIONS_PATH] - Applications tracker path.
+ * @param {string} [appsPath] - Applications tracker path. Defaults to the configured tracker.
  * @param {(name: unknown) => string} [canonicalize=defaultCompanyNormalizer] -
  *   Company canonicalizer shared with scan-side dedupe.
  * @param {object} [options] - Additional sources and policy.
@@ -2135,7 +2147,7 @@ function readIfExists(filePath) {
  * @returns {Set<string>} Existing company+role dedupe keys.
  */
 export function loadSeenCompanyRoles(
-  appsPath = APPLICATIONS_PATH,
+  appsPath = resolveTrackerPath(DATA_ROOT),
   canonicalize = defaultCompanyNormalizer,
   { policy = {}, scanHistoryPath = SCAN_HISTORY_PATH, pipelinePath = PIPELINE_PATH, includeLocation = false, locatedBases = null } = {},
 ) {
@@ -2361,7 +2373,7 @@ export function loadFingerprintHistory(historyPath = SCAN_HISTORY_PATH) {
 export function loadDedupSnapshot(policy = {}, canonicalize = defaultCompanyNormalizer, {
   scanHistoryPath = SCAN_HISTORY_PATH,
   pipelinePath = PIPELINE_PATH,
-  applicationsPath = APPLICATIONS_PATH,
+  applicationsPath = resolveTrackerPath(DATA_ROOT),
   includeLocation = false,
 } = {}) {
   const scanHistoryText = readIfExists(scanHistoryPath);
@@ -2400,6 +2412,7 @@ const PROCESSED_MARKERS = ['## Processed', '## Procesadas'];
 // module constant; a caller with its own lane (or a fixture) passes the path.
 export async function appendToPipeline(offers, { pipelinePath = PIPELINE_PATH } = {}) {
   if (offers.length === 0) return [];
+  assertScanWriteAllowed([pipelinePath]);
 
   return withPipelineLock(pipelinePath, async () => {
     // Auto-create with standard skeleton if missing (fresh-install guard).
@@ -2474,6 +2487,7 @@ export async function appendToPipeline(offers, { pipelinePath = PIPELINE_PATH } 
 // a malformed line quietly.
 export async function appendToScanHistory(offers, date, status = 'added', { scanHistoryPath = SCAN_HISTORY_PATH } = {}) {
   if (offers.length === 0) return;
+  assertScanWriteAllowed([scanHistoryPath]);
   await withPipelineLock(scanHistoryPath, () => {
     const header = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tlocation\tfingerprint\tposted_at\ttrust_score\ttrust_flags\tnormalized_company\n';
     const text = existsSync(scanHistoryPath) ? readFileSync(scanHistoryPath, 'utf8') : header;
@@ -2496,6 +2510,7 @@ export async function persistScanOffers(offers, date, {
   writeHistory = appendToScanHistory,
 } = {}) {
   const journal = pipelinePath + '.pending-scan.json';
+  assertScanWriteAllowed([pipelinePath, scanHistoryPath, journal]);
   return withPipelineLock(pipelinePath + '.ingest', async () => {
     async function flush(batch) {
       const inserted = await appendToPipeline(batch.offers, { pipelinePath });
@@ -2611,6 +2626,7 @@ export function writeRunFailureRow(status = 'failed', filePath = SCAN_RUNS_PATH)
 }
 
 export function appendScanRunSummary(c, filePath = SCAN_RUNS_PATH) {
+  assertScanWriteAllowed([filePath]);
 
   mkdirSync(path.dirname(filePath), { recursive: true });
   if (!existsSync(filePath)) writeFileSync(filePath, SCAN_RUNS_HEADER, 'utf-8');
@@ -2669,6 +2685,7 @@ export const PORTAL_HEALTH_HEADER = 'timestamp\tcompany\tstatus\n';
 // same file — e.g. tests/portal-health-guard.mjs's regression-cleanup path —
 // can never interleave with this append and silently discard one side.
 export async function appendPortalHealth(healthRecords, filePath = PORTAL_HEALTH_PATH) {
+  assertScanWriteAllowed([filePath]);
   await withPortalHealthLock(filePath, async () => {
     mkdirSync(path.dirname(filePath), { recursive: true });
     if (!existsSync(filePath)) atomicWriteFile(filePath, PORTAL_HEALTH_HEADER);
@@ -2968,6 +2985,13 @@ async function main() {
   const sinceDays = since.days;
 
   const effectiveAfter = resolveEffectiveAfter(postedAfter, sinceDays);
+
+  if (!dryRun) {
+    assertScanWriteAllowed(
+      [PIPELINE_PATH, SCAN_HISTORY_PATH, SCAN_RUNS_PATH, PORTAL_HEALTH_PATH],
+      resolveTrackerPath(DATA_ROOT),
+    );
+  }
 
   // 1. Load providers
   const providers = await loadProviders(PROVIDERS_DIR);

@@ -9,11 +9,14 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import * as yaml from 'js-yaml';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TEMPLATES_DIR = resolve(__dirname, 'templates');
-const DEFAULT_PROFILE_PATH =
-  process.env.CAREER_OPS_PROFILE || resolve(__dirname, 'config', 'profile.yml');
+
+function defaultProfilePath() {
+  return process.env.CAREER_OPS_PROFILE || resolve(getCareerOpsRoot(), 'config', 'profile.yml');
+}
 
 export const KINDS = {
   cv: {
@@ -217,7 +220,7 @@ export function validateTemplate(path, kind) {
   return { ok: missing.length === 0, missing };
 }
 
-export function loadProfileDefault(kind, { profilePath = DEFAULT_PROFILE_PATH } = {}) {
+export function loadProfileDefault(kind, { profilePath = defaultProfilePath() } = {}) {
   const cfg = KINDS[kind];
   if (!cfg) throw new Error(`Unknown template kind: ${kind}`);
   if (!existsSync(profilePath)) return null;
@@ -238,7 +241,7 @@ export function resolveTemplate(kind, name, opts = {}) {
   const {
     dir = DEFAULT_TEMPLATES_DIR,
     format = 'html',
-    profilePath = DEFAULT_PROFILE_PATH,
+    profilePath = defaultProfilePath(),
     fallback = false,
   } = opts;
   assertFormat(format);

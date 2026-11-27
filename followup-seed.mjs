@@ -68,7 +68,7 @@ import {
   isMkdirContention, isRmContention, rmLockArtifactSync, createLockWaitPolicy,
   sameLockDirectory, lockRecoveryVerdict, RECOVER_STALE,
 } from './pipeline-lock.mjs';
-import { renameSyncWithRetry } from './tracker-utils.mjs';
+import { renameSyncWithRetry, resolveWorkspaceRoot } from './tracker-utils.mjs';
 import { tmpdir } from 'os';
 import { resolveColumns, parseTrackerRow } from './tracker-parse.mjs';
 import { localToday } from './lib/local-today.mjs';
@@ -82,6 +82,7 @@ import {
 } from './followup-cadence.mjs';
 import { getCareerOpsRoot, resolveTrackerPath as sharedResolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 
 const CAREER_OPS = getCareerOpsRoot();
 
@@ -208,10 +209,19 @@ function resolveTrackerPath(override) {
   return sharedResolveTrackerPath(CAREER_OPS);
 }
 
-function resolveFollowupsPath(override) {
+function resolveFollowupsPath(override, trackerPath) {
   if (override) return override;
   if (process.env.CAREER_OPS_FOLLOWUPS) return process.env.CAREER_OPS_FOLLOWUPS;
-  return join(CAREER_OPS, 'data/follow-ups.md');
+  const root = trackerPath ? resolveWorkspaceRoot(resolve(trackerPath)) : CAREER_OPS;
+  return join(root, 'data/follow-ups.md');
+}
+
+function assertFollowupsWriteAllowed(followupsPath, trackerPath) {
+  const target = resolve(followupsPath);
+  const followupsRoot = resolveWorkspaceRoot(target);
+  const trackerRoot = trackerPath ? resolveWorkspaceRoot(resolve(trackerPath)) : followupsRoot;
+  const root = [CAREER_OPS, trackerRoot, followupsRoot].find(isLiveDataRoot) ?? trackerRoot;
+  assertLiveDataWriteAllowed(root, { trackerPath, targets: [target] });
 }
 
 function envInt(name, fallback) {
@@ -527,6 +537,7 @@ function appendPins(existingContent, pinLines) {
  */
 export async function withFollowupsLock(followupsPath, fn, options = {}) {
   const resolvedPath = resolveFollowupsPath(followupsPath);
+  assertFollowupsWriteAllowed(resolvedPath);
   const lockDir = resolveLockDir(options.lockDir, resolvedPath);
   const lock = await acquireFollowupsLock(lockDir, resolvedPath, {
     timeoutMs: options.timeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
@@ -549,7 +560,7 @@ export async function seedFollowup(appNum, options = {}) {
   }
 
   const trackerPath = resolveTrackerPath(options.trackerPath);
-  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const followupsPath = resolveFollowupsPath(options.followupsPath, trackerPath);
 
   if (!existsSync(trackerPath)) {
     throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
@@ -582,6 +593,7 @@ export async function seedFollowup(appNum, options = {}) {
     return { seeded: true, appNum, pin, nextDate, appliedDate, appDateSource, setDate, dryRun: true };
   }
 
+  assertFollowupsWriteAllowed(followupsPath, trackerPath);
   const lockDir = resolveLockDir(options.lockDir, followupsPath);
   const lock = await acquireFollowupsLock(lockDir, followupsPath, {
     timeoutMs: options.lockTimeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),
@@ -615,7 +627,7 @@ export async function seedFollowup(appNum, options = {}) {
  */
 export async function seedBackfill(options = {}) {
   const trackerPath = resolveTrackerPath(options.trackerPath);
-  const followupsPath = resolveFollowupsPath(options.followupsPath);
+  const followupsPath = resolveFollowupsPath(options.followupsPath, trackerPath);
 
   if (!existsSync(trackerPath)) {
     throw new SeedError('ROW_NOT_FOUND', `Tracker not found at ${trackerPath}`);
@@ -653,6 +665,7 @@ export async function seedBackfill(options = {}) {
     return { seeded, skipped, dryRun: true };
   }
 
+  assertFollowupsWriteAllowed(followupsPath, trackerPath);
   const lockDir = resolveLockDir(options.lockDir, followupsPath);
   const lock = await acquireFollowupsLock(lockDir, followupsPath, {
     timeoutMs: options.lockTimeoutMs ?? envInt('CAREER_OPS_FOLLOWUPS_LOCK_TIMEOUT_MS', 60_000),

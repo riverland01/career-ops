@@ -42,6 +42,7 @@ import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { getCareerOpsRoot } from './path-resolver.mjs';
+import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 import { normalizeTextKey } from './tracker-parse.mjs';
 import { validateFlags } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -253,15 +254,21 @@ async function main() {
   }
 
   if (!dryRun) {
+    const addCv = payload.cv && out.result.cv?.status === 'added';
+    const addArticle = payload.articleDigest && ['added', 'created'].includes(out.result.articleDigest?.status);
     // Track what actually landed so a failure on the second write reports which
     // file was already mutated (the two writes aren't transactional).
     const written = [];
     try {
-      if (payload.cv && out.result.cv?.status === 'added') {
+      if (addCv || addArticle) {
+        const targets = [addCv ? CV_FILE : null, addArticle ? ARTICLE_DIGEST_FILE : null].filter(Boolean);
+        assertLiveDataWriteAllowed(CAREER_OPS, { targets });
+      }
+      if (addCv) {
         writeFileSync(CV_FILE, out.cv);
         written.push('cv.md');
       }
-      if (payload.articleDigest && (out.result.articleDigest?.status === 'added' || out.result.articleDigest?.status === 'created')) {
+      if (addArticle) {
         writeFileSync(ARTICLE_DIGEST_FILE, out.articleDigest);
         written.push('article-digest.md');
       }

@@ -9,16 +9,21 @@
  * extraction plus optional liveness verification.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as yaml from 'js-yaml';
 import { chromium } from 'playwright';
 import { buildLocationFilter, buildTitleFilter, persistScanOffers, PORTALS_PATH, PIPELINE_PATH, SCAN_HISTORY_PATH } from './scan.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
+import { pathIsInside } from './tracker-utils.mjs';
+import { assertLiveDataWriteAllowed, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { localToday } from './lib/local-today.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { annotateVerification, isGuardResult } from './local-scan-policy.mjs';
 import { checkUrlLivenessWithFallback } from './liveness-browser.mjs';
+
+const CODE_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_QUERY_TERMS = [
   'Singapore APAC Remote',
@@ -425,9 +430,11 @@ function buildCoverageWarnings(row) {
 }
 
 async function main() {
-  loadDotEnv(path.join(getCareerOpsRoot(), '.env'));
+  const initialRoot = getCareerOpsRoot();
+  loadDotEnv(path.join(isLiveDataRoot(initialRoot) ? CODE_ROOT : initialRoot, '.env'));
   const args = parseArgs(process.argv.slice(2));
   const dataRoot = getCareerOpsRoot();
+  const live = isLiveDataRoot(dataRoot);
   const date = localToday();
   const portalsPath = path.resolve(args.portals || PORTALS_PATH);
   const pipelinePath = path.resolve(args.pipeline || PIPELINE_PATH);
@@ -437,8 +444,26 @@ async function main() {
   const detailLimit = numberArg(args, 'detail-limit', 120);
   const verify = boolArg(args, 'verify', false);
   const append = boolArg(args, 'append', false);
-  const outputDir = path.resolve(args.out || path.join(dataRoot, 'batch', 'scrape-audit', `${todayIso()}-manual-websearch`));
+  const auditRoot = process.env.CAREER_OPS_SCAN_AUDIT_DIR
+    || path.join(live ? CODE_ROOT : dataRoot, 'batch', 'scrape-audit');
+  const outputDir = path.resolve(args.out || path.join(auditRoot, `${todayIso()}-manual-websearch`));
   if (append && !verify) throw new Error('--append requires --verify; unconfirmed results will remain labeled for review');
+  if (append) {
+    assertLiveDataWriteAllowed(dataRoot, {
+      targets: [pipelinePath, scanHistoryPath],
+      trackerPath: resolveTrackerPath(dataRoot),
+    });
+  }
+  if (live) {
+    let ancestor = outputDir;
+    while (!existsSync(ancestor) && path.dirname(ancestor) !== ancestor) {
+      ancestor = path.dirname(ancestor);
+    }
+    const canonicalOutput = path.resolve(realpathSync(ancestor), path.relative(ancestor, outputDir));
+    if (pathIsInside(outputDir, dataRoot) || pathIsInside(canonicalOutput, realpathSync(dataRoot))) {
+      throw new Error('Keep manual scan audit output outside the live data root. Choose a local --out or CAREER_OPS_SCAN_AUDIT_DIR.');
+    }
+  }
   const companyFilter = args.company ? slug(args.company) : null;
   const start = numberArg(args, 'start', 0);
   const count = args.count == null ? null : numberArg(args, 'count', 0);
@@ -458,11 +483,16 @@ async function main() {
   // Reconcile any previous interrupted write before dedup/filtering.
   if (append) await persistScanOffers([], date, { pipelinePath, scanHistoryPath });
   const existingUrls = loadExistingUrls(pipelinePath);
-  const executablePath =
-    args['chrome-path'] ||
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
-    findChromiumExecutable(process.env.PLAYWRIGHT_BROWSERS_PATH) ||
-    'C:/Program Files/Google/Chrome/Application/chrome.exe';
+  const launchOptions = { headless: true };
+  const override = args['chrome-path'] || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  if (override) {
+    launchOptions.executablePath = override;
+  } else if (process.platform === 'win32' && !existsSync(chromium.executablePath())) {
+    // Preserve support for older Windows installs without the matching bundled browser.
+    const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+    const fallback = findChromiumExecutable(process.env.PLAYWRIGHT_BROWSERS_PATH);
+    if (fallback || existsSync(chrome)) launchOptions.executablePath = fallback || chrome;
+  }
 
   const coverage = new Map(companies.map(c => [c.name, {
     company: c.name,
@@ -481,7 +511,7 @@ async function main() {
     warnings: [],
   }]));
 
-  const browser = await chromium.launch({ headless: true, executablePath });
+  const browser = await chromium.launch(launchOptions);
   const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
   const rawPages = [];
   const discoveredSources = [];
