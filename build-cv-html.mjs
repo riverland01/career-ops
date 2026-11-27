@@ -31,8 +31,9 @@ import { resolve, dirname, basename, join, extname, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { tmpdir } from 'os';
 import { stripEmptySections } from './cv-sections-core.mjs';
-import { getCareerOpsRoot } from './path-resolver.mjs';
+import { getCareerOpsRoot, resolveUserCliPath } from './path-resolver.mjs';
 import { hasRequiredFields, validatePayload } from './lib/cv-payload-schema.mjs';
+import { assertLiveDataWriteAllowed } from './lib/live-data-handoff.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_ROOT = getCareerOpsRoot();
@@ -762,9 +763,16 @@ async function main() {
     process.exit(1);
   }
 
-  const absInput = resolve(inputPath);
-  const absOutput = resolve(outputPath);
+  const absInput = resolveUserCliPath(inputPath, DATA_ROOT);
+  const absOutput = resolveUserCliPath(outputPath, DATA_ROOT);
   const templatePath = templateArg ? resolve(templateArg) : TEMPLATE_PATH;
+
+  try {
+    assertLiveDataWriteAllowed(DATA_ROOT, { targets: [absOutput] });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
 
   if (!existsSync(absInput)) {
     console.error(`Input file not found: ${absInput}`);

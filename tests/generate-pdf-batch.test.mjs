@@ -155,11 +155,19 @@ writeFileSync(join(sandbox, 'c.html'), htmlDoc('Charlie CV'), 'utf-8');
 writeFileSync(join(sandbox, 'single.html'), htmlDoc('Solo CV'), 'utf-8');
 
 function run(args, { env, cwd } = {}) {
+  const fixtureEnv = {
+    ...process.env,
+    ...env,
+    CAREER_OPS_ROOT: sandbox,
+    CAREER_OPS_TRACKER: join(sandbox, 'data', 'applications.md'),
+    CAREER_OPS_PDF_INDEX: join(sandbox, 'data', 'pdf-index.tsv'),
+  };
+  delete fixtureEnv.CAREER_OPS_LIVE_WORKSPACE;
   const result = spawnSync(NODE, [script, ...args], {
     cwd: cwd || sandbox,
     encoding: 'utf-8',
     timeout: 30_000,
-    env: env ? { ...process.env, ...env } : process.env,
+    env: fixtureEnv,
   });
   return { ...result, output: `${result.stdout || ''}${result.stderr || ''}` };
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { LIVE_DATA_MARKER } from '../lib/live-data-handoff.mjs';
+import { initializeLiveDataHandoff, LIVE_DATA_MARKER } from '../lib/live-data-handoff.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const fixtureTracker = [
@@ -63,6 +63,38 @@ function markLiveFixture(fixture) {
     peerHost: 'mac',
   }));
 }
+
+test('HTML CVs use the external data root and require the writer grant on a live root', (t) => {
+  const fixture = makeFixture(t);
+  mkdirSync(join(fixture.root, 'output'));
+  writeFileSync(join(fixture.root, 'output', 'payload.json'), JSON.stringify({
+    candidate: { name: 'Routing Fixture', email: 'fixture@example.com' },
+    summary: 'Synthetic CV for checking file paths.',
+    competencies: ['Testing'],
+    experience: [{ company: 'Test Co', role: 'Engineer', dates: '2026', bullets: ['Built tests.'] }],
+    education: [{ title: 'BSc', org: 'Test University', year: '2025' }],
+    skills: [{ category: 'Tools', items: ['Node.js'] }],
+  }));
+  const build = join(repoRoot, 'build-cv-html.mjs');
+  run([build, 'output/payload.json', 'output/fixture.html'], fixture);
+  assert.match(readFileSync(join(fixture.root, 'output', 'fixture.html'), 'utf8'), /Routing Fixture/);
+  assert.equal(existsSync(join(fixture.cwd, 'output')), false);
+
+  initializeLiveDataHandoff(fixture.root, {
+    stateDir: fixture.env.CAREER_OPS_LIVE_STATE_DIR, host: 'windows', peer: 'mac',
+  });
+  run([build, '--preview', 'output/payload.json'], fixture);
+  assert.equal(existsSync(join(fixture.root, 'output', 'cv-preview.html')), true);
+  const standby = { ...fixture, env: { ...fixture.env, CAREER_OPS_LIVE_STATE_DIR: join(fixture.cwd, 'standby') } };
+  const blocked = invoke([build, 'output/payload.json', 'output/standby.html'], standby);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /read-only/);
+  const escaped = invoke([build, 'output/payload.json', join(fixture.cwd, 'escaped.html')], fixture);
+  assert.equal(escaped.status, 1);
+  assert.match(escaped.stderr, /outside the live data root/);
+  assert.equal(existsSync(join(fixture.root, 'output', 'standby.html')), false);
+  assert.equal(existsSync(join(fixture.cwd, 'escaped.html')), false);
+});
 
 test('tracker writers and outcome preview honor an external data root without a tracker override', (t) => {
   const fixture = makeFixture(t);

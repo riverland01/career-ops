@@ -39,7 +39,7 @@ import { readFile } from 'fs/promises';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { randomUUID } from 'node:crypto';
-import { canonicalizeTrackerPath, getCareerOpsRoot } from './path-resolver.mjs';
+import { canonicalizeTrackerPath, getCareerOpsRoot, resolveUserCliPath } from './path-resolver.mjs';
 import { readStyleTokens, injectThemeStyle, readCvSectionOrder } from './theme-style.mjs';
 import { acquireTrackerLock, resolvePdfIndexPath, resolveTrackerPath, resolveWorkspaceRoot, trackerLockDirFor, writeFileAtomic } from './tracker-utils.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
@@ -57,16 +57,6 @@ const PDF_PAGE_MARGIN = '0.6in';
 // follow the operation that owns them, even if another caller imported earlier.
 function currentWorkspaceRoot() {
   return resolveWorkspaceRoot(resolveTrackerPath(getCareerOpsRoot()));
-}
-
-function resolveCliPath(pathValue, workspaceRoot) {
-  const candidate = resolve(pathValue);
-  const fromWorkspace = relative(workspaceRoot, candidate);
-  const insideWorkspace = fromWorkspace !== '..' && !fromWorkspace.startsWith(`..${sep}`)
-    && !isAbsolute(fromWorkspace);
-  if (isAbsolute(pathValue) || workspaceRoot === __dirname || insideWorkspace
-      || /(^|[\\/])\.\.([\\/]|$)/.test(pathValue)) return candidate;
-  return resolve(workspaceRoot, pathValue);
 }
 
 /**
@@ -1266,8 +1256,8 @@ async function generatePDF() {
     process.exit(1);
   }
 
-  inputPath = resolveCliPath(inputPath, workspaceRoot);
-  outputPath = resolveCliPath(outputPath, workspaceRoot);
+  inputPath = resolveUserCliPath(inputPath, workspaceRoot);
+  outputPath = resolveUserCliPath(outputPath, workspaceRoot);
 
   // Path-traversal guard: keep the PDF write inside the tracker-owned workspace
   // so a crafted output argument cannot escape into another user's directory.
@@ -1392,7 +1382,7 @@ async function generatePDF() {
  * @returns {Promise<{ok: number, failed: number, results: Array}>}
  */
 async function runBatchFromManifest(manifestPath, globals, trackerPath, workspaceRoot) {
-  const resolvedManifest = resolveCliPath(manifestPath, workspaceRoot);
+  const resolvedManifest = resolveUserCliPath(manifestPath, workspaceRoot);
   const manifestDir = dirname(resolvedManifest);
 
   // Contain the manifest itself before any filesystem access: batch manifests are

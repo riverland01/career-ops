@@ -1,4 +1,4 @@
-import { resolve, dirname, join } from 'path';
+import { resolve, dirname, join, relative, sep, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, readFileSync, realpathSync } from 'fs';
 
@@ -28,6 +28,17 @@ export function getCareerOpsRoot() {
     }
   }
   return __dirname;
+}
+
+/** Resolve a CLI user-file argument against an external workspace. */
+export function resolveUserCliPath(pathValue, workspaceRoot) {
+  const candidate = resolve(pathValue);
+  const fromWorkspace = relative(workspaceRoot, candidate);
+  const insideWorkspace = fromWorkspace !== '..' && !fromWorkspace.startsWith(`..${sep}`)
+    && !isAbsolute(fromWorkspace);
+  if (isAbsolute(pathValue) || workspaceRoot === __dirname || insideWorkspace
+      || /(^|[\\/])\.\.([\\/]|$)/.test(pathValue)) return candidate;
+  return resolve(workspaceRoot, pathValue);
 }
 
 /**
