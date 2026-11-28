@@ -58,7 +58,7 @@ function run(script, args, { dataRoot, decoyCwd }) {
     cwd: decoyCwd,
     encoding: 'utf-8',
     timeout: 60_000,
-    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '' },
+    env: { ...process.env, CAREER_OPS_ROOT: dataRoot, CAREER_OPS_DATA_DIR: '', CAREER_OPS_PORTALS: '' },
   });
   assert.equal(r.error, undefined, `spawn failed: ${r.error?.message}`);
   return { ...r, all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
@@ -101,6 +101,28 @@ test('weekly-digest reads the configured data root', () => {
       + `directory it never opened:\n${r.all.slice(0, 400)}`,
     );
   } finally { cleanup(f); }
+});
+
+test('validate-portals reads the configured data root by default', (t) => {
+  const f = fixture();
+  t.after(() => cleanup(f));
+  writeFileSync(join(f.dataRoot, 'portals.yml'), 'title_filter:\n  positive: [Engineer]\n');
+  const r = run('validate-portals.mjs', [], f);
+  assert.equal(r.status, 0, r.all);
+  assert.ok(r.stdout.includes(join(f.dataRoot, 'portals.yml')));
+});
+
+test('story-provenance-check reads both default inputs from the configured data root', (t) => {
+  const f = fixture();
+  t.after(() => cleanup(f));
+  writeFileSync(join(f.dataRoot, 'cv.md'), '# CV\nImproved onboarding completion by 40%.\n');
+  writeFileSync(join(f.dataRoot, 'interview-prep', 'story-bank.md'),
+    '### Onboarding\n**Result:** Improved onboarding completion by 40%.\n');
+  const r = run('story-provenance-check.mjs', [], f);
+  assert.equal(r.status, 0, r.all);
+  const result = JSON.parse(r.stdout);
+  assert.equal(result.lowConfidence, null);
+  assert.equal(result.existing.length, 1);
 });
 
 test('and none of them writes into the cwd it was launched from', () => {

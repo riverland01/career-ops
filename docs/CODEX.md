@@ -62,7 +62,21 @@ node live-data-handoff.mjs enroll --host mac
 
 Run `node live-data-handoff.mjs status` to inspect the current state. Save its workspace ID in `.career-ops-workspace` in the local checkout. `.career-ops-data` then tells that checkout where to look, and the ID tells it which workspace to accept. `CAREER_OPS_LIVE_WORKSPACE` can supply the expected ID explicitly for a controlled launcher. The shared root should contain the canonical `data/applications.md`. `node live-data-handoff.mjs check` must pass before any direct writes from a Codex session. Use an isolated code checkout with a disposable data root when testing different configurations.
 
-When switching computers, stop local writers and finish or reconcile any interrupted operation. Save your narrative handoff using relative data paths. Run `node live-data-handoff.mjs finish --to mac` on Windows, or `finish --to windows` on the Mac. Wait for Drive to finish syncing on both computers, then run `node live-data-handoff.mjs resume --id <exact-id>` on the named recipient, using the ID from the outgoing command. The receiver verifies that the file set and SHA-256 hashes match before enabling guarded writes.
+### Handoff in a Codex chat
+
+The shared `modes/_custom.md` holds your conversation rules. For a definite switch, say “Switch to Windows now” or “Switch to Mac now” on the sender. Codex checks write access, asks once for confirmation, then drains local writers and publishes the transfer. After Drive syncs on both computers, say “Resume the career-ops handoff” on the receiver.
+
+If your plans are uncertain, “Hand off to Windows” or “Hand off to Mac” asks whether to prepare a reclaimable transfer. Preparation pauses writes on the sender and saves the handoff ID on that computer. “Finish the session” by itself gives you a progress summary and leaves the current grant or preparation in place.
+
+On the sender, say “Reclaim write access” to cancel the prepared handoff and restore local writes. The receiving computer can stay off. If you are ready to switch, say “Finalize the handoff” on the sender. After your confirmation, Codex releases write access and publishes the receipt to Drive.
+
+After Drive syncs on both computers, say “Resume the career-ops handoff” on the receiver. Codex reads the ID from the shared `.career-ops-live-handoff.json` receipt and verifies the data before enabling writes. Once finalization starts, the receiver must complete the transfer and hand it back to return write access to the sender. Drive sync can lag, so the sender cannot establish from its local view whether the receiver has already accepted a published handoff.
+
+### Handoff commands
+
+When switching computers, stop local writers and finish or reconcile any interrupted operation. Save your narrative handoff using relative data paths before pausing writes. Update the checkout on each computer that will prepare or reclaim handoffs. For a Mac-to-Windows handoff, run `node live-data-handoff.mjs prepare --to windows` on the Mac. Copy the ID from the output or look it up under `prepared.id` with `status`. Run `node live-data-handoff.mjs reclaim --id <prepared-id>` to restore Mac writes, or `node live-data-handoff.mjs finish --to windows --id <prepared-id>` to publish that handoff. Use `--to mac` when sending from Windows.
+
+An immediate release uses `node live-data-handoff.mjs finish --to <peer>` and goes straight to publication. If publication is interrupted, retry the same `finish` operation on the sender. Wait for Drive to finish syncing on both computers, then run `node live-data-handoff.mjs resume --id <exact-id>` on the named recipient, using the ID from the outgoing command or the shared receipt. The receiver verifies that the file set and SHA-256 hashes match before enabling guarded writes.
 
 Continue using one writer at a time, including direct edits and other apps. `finish` refuses while an integrated writer holds a local job lease. Let those jobs exit and retry the handoff. Stop manual edits before transferring as well. Keep optional dashboard and batch writes out of the live workspace until exercised separately. If doctor reports `autoRepairBlocked` on standby, wait for sync and let the current writer check missing files. If the host is offline or a transfer fails, retain the last verified copy and keep the standby read-only while you reconcile the source. Keep an independent, periodic data backup.
 

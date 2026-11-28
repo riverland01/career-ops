@@ -25,6 +25,8 @@ A live checkout can store its expected workspace ID in the Git-ignored `.career-
 
 Resolve mode files, scripts and built-in templates against the checkout. Resolve the CV, personal configuration and mode overrides, handoffs, tracker, reports and output against the Data Root. When instructions show a relative user-layer path, anchor it to the Data Root. Before directly changing any user-layer file in a live Drive workspace, run `node live-data-handoff.mjs check` from the checkout. If it fails, keep the shared files read-only and report the blocker. Keep machine credentials, SQLite and browser logs local.
 
+For requests to prepare or finalize a session handoff, reclaim or resume live write access, or wrap up a career-ops session, read `modes/_custom.md` in the Data Root if it exists, including when no career-ops mode was named. Follow its confirmation rules before releasing write access. See [Live Drive handoff](docs/CODEX.md#handoff-in-a-codex-chat) for the underlying commands and rules.
+
 **Tracker Path & Canonical Writes:**
 - **Explicit override:** `CAREER_OPS_TRACKER` environment variable overrides the applications tracker file path. Relative paths are resolved relative to the repository root directory.
 - **Reading:** If no override is set, reading resolves to `{DATA_ROOT}/data/applications.md` if it exists; otherwise falls back to `{DATA_ROOT}/applications.md`.

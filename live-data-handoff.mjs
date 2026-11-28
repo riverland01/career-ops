@@ -4,7 +4,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import {
   assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
-  liveDataStatus, resumeLiveDataHandoff,
+  liveDataStatus, prepareLiveDataHandoff, reclaimLiveDataHandoff, resumeLiveDataHandoff,
 } from './lib/live-data-handoff.mjs';
 
 const USAGE = [
@@ -12,12 +12,15 @@ const USAGE = [
   '       node live-data-handoff.mjs check [--target FILE]...',
   '       node live-data-handoff.mjs init --host windows --peer mac',
   '       node live-data-handoff.mjs enroll --host mac',
-  '       node live-data-handoff.mjs finish --to mac',
+  '       node live-data-handoff.mjs prepare --to mac',
+  '       node live-data-handoff.mjs reclaim --id <prepared-handoff-id>',
+  '       node live-data-handoff.mjs finish --to mac [--id <prepared-handoff-id>]',
   '       node live-data-handoff.mjs resume --id <exact-handoff-id>',
   '',
   'Set CAREER_OPS_ROOT or a checkout-local .career-ops-data to the shared data root.',
   'Store CAREER_OPS_LIVE_STATE_DIR outside Drive. It defaults to ~/.career-ops/live-data.',
   'Initialize only once on the first writer. Enroll the peer on its own computer.',
+  'A prepared handoff can be reclaimed on the sender until it is finalized.',
   'Stop all writes before finish. Wait for Drive on both computers before resume.',
 ].join('\n');
 
@@ -26,7 +29,9 @@ const ACTIONS = {
   check: [checkWrite, { target: { type: 'string', multiple: true } }],
   init: [initializeLiveDataHandoff, { host: { type: 'string' }, peer: { type: 'string' } }],
   enroll: [enrollLiveDataHandoff, { host: { type: 'string' } }],
-  finish: [finishLiveDataHandoff, { to: { type: 'string' } }],
+  prepare: [prepareLiveDataHandoff, { to: { type: 'string' } }],
+  reclaim: [reclaimLiveDataHandoff, { id: { type: 'string' } }],
+  finish: [finishLiveDataHandoff, { to: { type: 'string' }, id: { type: 'string' } }],
   resume: [resumeLiveDataHandoff, { id: { type: 'string' } }],
 };
 

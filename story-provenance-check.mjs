@@ -154,8 +154,10 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
+import { join } from 'path';
 import { flagValue } from './lib/cli-flags.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
 // ── Config ──────────────────────────────────────────────────────────
 
@@ -553,8 +555,6 @@ export { parseStoryBlocks, extractClaims, extractNumbers, classifyStoryBank, dia
 const args = process.argv.slice(2);
 const summaryMode = args.includes('--summary');
 const selfTestMode = args.includes('--self-test');
-const storyBankPath = flagValue(args, '--story-bank') || DEFAULT_STORY_BANK_PATH;
-const cvPath = flagValue(args, '--cv') || DEFAULT_CV_PATH;
 
 function runSelfTest() {
   let passed = 0, failed = 0;
@@ -793,6 +793,11 @@ if (isMainModule(import.meta.url)) {
   if (selfTestMode) {
     runSelfTest();
   } else {
+    const storyBankOverride = flagValue(args, '--story-bank');
+    const cvOverride = flagValue(args, '--cv');
+    const dataRoot = storyBankOverride && cvOverride ? null : getCareerOpsRoot();
+    const storyBankPath = storyBankOverride || join(dataRoot, DEFAULT_STORY_BANK_PATH);
+    const cvPath = cvOverride || join(dataRoot, DEFAULT_CV_PATH);
     const storyBankExists = existsSync(storyBankPath);
     const cvExists = existsSync(cvPath);
     const storyBankText = storyBankExists ? readFileSync(storyBankPath, 'utf-8') : '';

@@ -15,10 +15,10 @@ import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as yaml from 'js-yaml';
 import { flagValue, hasFlag } from './lib/cli-flags.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const PROVIDERS_DIR = join(ROOT, 'providers');
-const DEFAULT_PORTALS_PATH = process.env.CAREER_OPS_PORTALS || 'portals.yml';
 
 function add(list, path, message) {
   list.push({ path, message });
@@ -329,11 +329,12 @@ async function main() {
   // '' to resolve() would return the CURRENT DIRECTORY, and the script would
   // then try to validate a directory and report a filesystem error instead.
   const fileFlag = hasFlag(args, '--file') ? (flagValue(args, '--file') ?? '') : undefined;
-  const filePath = fileFlag === undefined ? resolve(DEFAULT_PORTALS_PATH) : (fileFlag ? resolve(fileFlag) : '');
-  if (!filePath) {
+  const selectedPath = fileFlag ?? (process.env.CAREER_OPS_PORTALS || join(getCareerOpsRoot(), 'portals.yml'));
+  if (!selectedPath) {
     console.error('Usage: node validate-portals.mjs [--file portals.yml] [--self-test]');
     process.exit(1);
   }
+  const filePath = resolve(selectedPath);
 
   let result;
   try {

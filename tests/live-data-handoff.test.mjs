@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { rmSync } from './helpers.mjs';
 import {
   acquireLiveDataWriteLease, assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
-  isLiveDataRoot, LIVE_DATA_MARKER, LIVE_DATA_RECEIPT, liveDataStatus, resumeLiveDataHandoff,
+  isLiveDataRoot, LIVE_DATA_MARKER, LIVE_DATA_RECEIPT, liveDataStatus, prepareLiveDataHandoff, reclaimLiveDataHandoff,
+  resumeLiveDataHandoff,
 } from '../lib/live-data-handoff.mjs';
 
 const cli = fileURLToPath(new URL('../live-data-handoff.mjs', import.meta.url));
@@ -67,6 +68,7 @@ test('nested live writes drain before a handoff, and new writes are denied after
   const finish = () => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
   try {
     assert.throws(finish, /2 live-data write lease/);
+    assert.throws(() => prepareLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /2 live-data write lease/);
     assert.equal(existsSync(join(windows, LIVE_DATA_RECEIPT)), false);
     assert.equal(liveDataStatus(windows, windowsState).mode, 'write');
     first();
@@ -172,6 +174,63 @@ test('both computers can hand off once after exact bytes, recipient and receipt 
   assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, windowsState));
 });
 
+test('either sender can reclaim its unpublished handoff and stale finalization fails', (t) => {
+  const { windows, mac, windowsState, macState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  syncFile(windows, mac, LIVE_DATA_MARKER);
+  enrollLiveDataHandoff(mac, { ...macState, host: 'mac' });
+
+  const first = prepareLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  assert.equal(liveDataStatus(windows, windowsState).prepared.id, first.id);
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /Reclaim or finalize/);
+  assert.equal(existsSync(join(windows, LIVE_DATA_RECEIPT)), false);
+  assert.throws(() => reclaimLiveDataHandoff(windows, {
+    ...windowsState, id: '00000000-0000-0000-0000-000000000000',
+  }), /unpublished/);
+  assert.throws(() => reclaimLiveDataHandoff(mac, { ...macState, id: first.id }), /unpublished/);
+  assert.equal(reclaimLiveDataHandoff(windows, { ...windowsState, id: first.id }).mode, 'write');
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(windows, windowsState));
+  assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac', id: first.id }), /prepared handoff UUID/);
+
+  const second = prepareLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  assert.throws(() => resumeLiveDataHandoff(mac, { ...macState, id: second.id }), /stale/);
+  assert.throws(() => finishLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /prepared handoff UUID/);
+  assert.equal(finishLiveDataHandoff(windows, { ...windowsState, to: 'mac', id: second.id }).id, second.id);
+  assert.throws(() => reclaimLiveDataHandoff(windows, { ...windowsState, id: second.id }), /unpublished/);
+  syncFile(windows, mac, LIVE_DATA_RECEIPT);
+  resumeLiveDataHandoff(mac, { ...macState, id: second.id });
+
+  const returned = prepareLiveDataHandoff(mac, { ...macState, to: 'windows' });
+  assert.equal(liveDataStatus(mac, macState).handoff.id, second.id);
+  assert.equal(reclaimLiveDataHandoff(mac, { ...macState, id: returned.id }).mode, 'write');
+  assert.doesNotThrow(() => assertLiveDataWriteAllowed(mac, macState));
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /read-only/);
+});
+
+test('finalization can be retried but cannot be reclaimed when publication is uncertain', (t) => {
+  const { windows, windowsState } = fixture(t);
+  initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const { id } = prepareLiveDataHandoff(windows, { ...windowsState, to: 'mac' });
+  const receiptPath = join(windows, LIVE_DATA_RECEIPT);
+  finishLiveDataHandoff(windows, { ...windowsState, to: 'mac', id });
+
+  // Restore the local journal from the point before publication and hide the
+  // receipt from the sender. It could already have reached another device.
+  const statePath = join(windowsState.stateDir, readdirSync(windowsState.stateDir).find(name => name.endsWith('.json')));
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  state.pending = JSON.parse(readFileSync(receiptPath, 'utf8'));
+  writeFileSync(statePath, JSON.stringify(state));
+  unlinkSync(receiptPath);
+
+  const status = liveDataStatus(windows, windowsState);
+  assert.equal(status.pendingPublication, true);
+  assert.deepEqual(status.finalizing, { id, to: 'mac' });
+  assert.throws(() => reclaimLiveDataHandoff(windows, { ...windowsState, id }), /unpublished/);
+  assert.throws(() => assertLiveDataWriteAllowed(windows, windowsState), /read-only/);
+  assert.equal(finishLiveDataHandoff(windows, { ...windowsState, to: 'mac', id }).id, id);
+  assert.equal(liveDataStatus(windows, windowsState).pendingPublication, false);
+});
+
 test('incomplete operations and machine-local artifacts block release without removing the grant', (t) => {
   const { windows, windowsState } = fixture(t);
   initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
@@ -239,7 +298,11 @@ test('the public CLI uses the configured workspace and the per-computer state di
   const outside = run('check', '--target', join(dirname(windows), 'another-project', 'fixture.md'));
   assert.equal(outside.status, 1);
   assert.match(outside.stderr, /outside the live data root/);
-  const finished = run('finish', '--to', 'mac');
+  const prepared = JSON.parse(run('prepare', '--to', 'mac').stdout);
+  assert.equal(prepared.mode, 'read-only');
+  assert.equal(JSON.parse(run('reclaim', '--id', prepared.id).stdout).mode, 'write');
+  const next = JSON.parse(run('prepare', '--to', 'mac').stdout);
+  const finished = run('finish', '--to', 'mac', '--id', next.id);
   assert.equal(finished.status, 0, finished.stderr);
   assert.equal(JSON.parse(finished.stdout).to, 'mac');
   assert.equal(JSON.parse(run('status').stdout).mode, 'read-only');
