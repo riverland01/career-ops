@@ -27,6 +27,8 @@ Resolve mode files, scripts and built-in templates against the checkout. Resolve
 
 For requests to prepare or finalize a session handoff, reclaim or resume live write access, or wrap up a career-ops session, read `modes/_custom.md` in the Data Root if it exists, including when no career-ops mode was named. Follow its confirmation rules before releasing write access. See [Live Drive handoff](docs/CODEX.md#handoff-in-a-codex-chat) for the underlying commands and rules.
 
+Save narrative handoff notes in `data/handoffs/` under the Data Root. Use `YYYY-MM-DD-topic.md` for session or migration notes and `YYYY-MM-DD-source-to-destination.md` for computer switches. Make links relative to the note. In a live Drive workspace, save the note while the sender still has write access. Keep the workspace marker `.career-ops-live.json` and the current write-access receipt `.career-ops-live-handoff.json` at the Data Root.
+
 **Tracker Path & Canonical Writes:**
 - **Explicit override:** `CAREER_OPS_TRACKER` environment variable overrides the applications tracker file path. Relative paths are resolved relative to the repository root directory.
 - **Reading:** If no override is set, reading resolves to `{DATA_ROOT}/data/applications.md` if it exists; otherwise falls back to `{DATA_ROOT}/applications.md`.
