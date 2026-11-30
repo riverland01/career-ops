@@ -53,6 +53,8 @@ test('the checkout pin prevents missing pointers and overrides from falling back
   const correct = run();
   assert.equal(correct.status, 0, correct.stderr);
   assert.equal(correct.stdout.trim(), workspace);
+  writeFileSync(marker, JSON.stringify({ version: 2, workspaceId }));
+  assert.equal(run().stdout.trim(), workspace);
 
   writeFileSync(join(alternate, '.career-ops-live.json'), JSON.stringify({ version: 1, workspaceId: randomUUID() }));
   const wrongOverride = run({ CAREER_OPS_ROOT: alternate });

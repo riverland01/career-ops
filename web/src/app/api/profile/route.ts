@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { rejectDirectLiveWebWrite, careerOpsRoot } from "@/lib/career-ops";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 
 export const runtime = "nodejs";
@@ -56,6 +56,8 @@ function patchToProfile(p: ProfilePatch): Record<string, unknown> {
 }
 
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let patch: ProfilePatch;
   try {
     patch = (await req.json()) as ProfilePatch;

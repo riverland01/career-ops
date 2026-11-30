@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { getCareerOpsRoot, resolveUserCliPath } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { readFile, writeFile, stat } from 'fs/promises';
 import { existsSync } from 'fs';
 import { resolve, dirname, basename, join } from 'path';
@@ -165,8 +167,10 @@ async function main() {
     process.exit(1);
   }
 
-  const absInput = resolve(inputPath);
-  const absOutput = resolve(outputPath);
+  const dataRoot = getCareerOpsRoot();
+  const absInput = resolveUserCliPath(inputPath, dataRoot);
+  const absOutput = resolveUserCliPath(outputPath, dataRoot);
+  acquireLiveDataWriteLease(dataRoot, { targets: [absOutput] });
   const outDir = dirname(absOutput);
 
   if (!existsSync(absInput)) {

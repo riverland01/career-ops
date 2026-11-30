@@ -42,6 +42,7 @@ if (process.platform === 'win32') {
  * `modelName` below and the `--model` examples accordingly.
  */
 
+import { requireStandaloneDataRoot } from './lib/live-data-handoff.mjs';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname, resolve, relative, isAbsolute } from 'path';
 import { fileURLToPath } from 'url';
@@ -206,6 +207,8 @@ if (!jdText) {
   console.error('❌  No Job Description provided. Run with --help for usage.');
   process.exit(1);
 }
+
+requireStandaloneDataRoot(DATA_ROOT, 'gemini-eval.mjs');
 
 // A posting URL is the tracker's deterministic dedup key, so it is taken only in
 // a form that can actually become one. Parsed, not prefix-matched: `https://`

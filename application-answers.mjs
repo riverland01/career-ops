@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from 'fs';
+import { readFileSync } from 'fs';
+import { getCareerOpsRoot, resolveUserCliPath } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
+import { withPipelineLock } from './pipeline-lock.mjs';
+import { writeFileAtomic } from './tracker-utils.mjs';
 import { resolve } from 'path';
 import { isMainModule } from './lib/is-main-module.mjs';
 
@@ -503,9 +507,17 @@ async function main() {
     date: args.date || input.date,
     state: args.state || input.state,
   };
-  const reportPath = resolve(args.report);
-  const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
-  writeFileSync(reportPath, updated, 'utf-8');
+  const dataRoot = getCareerOpsRoot();
+  const reportPath = isLiveDataRoot(dataRoot) ? resolveUserCliPath(args.report, dataRoot) : resolve(args.report);
+  const release = acquireLiveDataWriteLease(dataRoot, { targets: [reportPath] });
+  try {
+    await withPipelineLock(reportPath, () => {
+      const updated = upsertApplicationAnswersSection(readFileSync(reportPath, 'utf-8'), snapshot);
+      writeFileAtomic(reportPath, updated);
+    });
+  } finally {
+    release();
+  }
 
   const normalized = normalizeApplicationAnswersSnapshot(snapshot);
   console.log(JSON.stringify({ report: reportPath, date: normalized.date, state: normalized.state }, null, 2));

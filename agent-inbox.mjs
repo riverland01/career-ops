@@ -30,10 +30,14 @@ import {
   readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync,
   openSync, fstatSync, readSync, closeSync,
 } from 'fs';
-import { dirname } from 'path';
+import { dirname, join } from 'path';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease, isLiveDataRoot } from './lib/live-data-handoff.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 
-const PATH = process.env.CAREER_OPS_INBOX || 'data/agent-inbox.md';
+const dataRoot = getCareerOpsRoot();
+const live = isLiveDataRoot(dataRoot);
+const PATH = process.env.CAREER_OPS_INBOX || (live ? join(dataRoot, 'data', 'agent-inbox.md') : 'data/agent-inbox.md');
 
 const HEADER = [
   '# Agent Inbox',
@@ -188,6 +192,7 @@ async function add() {
   // narrow: no writer can observe the file until the creator has released, and
   // the creator writes the header before it releases. 'wx' above stays as the
   // guard against writers that are not this function.
+  acquireLiveDataWriteLease(dataRoot, { targets: [PATH] });
   await withPipelineLock(PATH, () => {
     ensureFile();
     const separator = needsLeadingNewline(PATH) ? '\n' : '';
@@ -208,6 +213,7 @@ function list() {
 async function resolve() {
   const n = Number(process.argv[3]);
   if (!Number.isInteger(n) || n < 1) fail('resolve needs a 1-based item number (see `list`)');
+  acquireLiveDataWriteLease(dataRoot, { targets: [PATH] });
   const outcome = await withPipelineLock(PATH, () => {
     // The pending snapshot, line lookup, and rewrite are one transaction. An
     // add between the old read and write was acknowledged, then overwritten by

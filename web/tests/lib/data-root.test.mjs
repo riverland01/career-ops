@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveDataRoot } from "../../src/lib/core/data-root.mjs";
+import { resolveDataRoot, validateDataRootPin } from "../../src/lib/core/data-root.mjs";
 
 const CORE = path.resolve(import.meta.dirname, "../../..");
 
@@ -25,6 +25,24 @@ function tmpdir() {
   // every assertion below compare two spellings of the same directory.
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "data-root-")));
 }
+
+test("the web resolver checks the same pinned workspace in both marker versions", () => {
+  const checkout = path.resolve("fixture-checkout");
+  const dataRoot = path.resolve("fixture-live");
+  const workspaceId = "01234567-0123-abcd-0123-0123456789ab";
+  const pin = path.join(checkout, ".career-ops-workspace");
+  const marker = path.join(dataRoot, ".career-ops-live.json");
+  const files = new Map([[pin, workspaceId + "\n"]]);
+  const validate = (env = {}) => validateDataRootPin(checkout, dataRoot, file => files.get(file) ?? null, env, path.join);
+  assert.throws(validate, /expected live workspace/);
+  for (const version of [1, 2]) {
+    files.set(marker, JSON.stringify({ version, workspaceId }));
+    assert.equal(validate(), dataRoot);
+  }
+  assert.throws(() => validate({ CAREER_OPS_LIVE_WORKSPACE: "fedcba98-0123-abcd-0123-0123456789ab" }), /expected live workspace/);
+  files.set(marker, JSON.stringify({ version: 3, workspaceId }));
+  assert.throws(validate, /expected live workspace/);
+});
 
 test("no env, no marker → the core root itself", () => {
   const core = tmpdir();

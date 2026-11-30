@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readMemory, rememberFact } from "@/lib/career-ops";
+import { rejectDirectLiveWebWrite, readMemory, rememberFact } from "@/lib/career-ops";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +12,8 @@ export async function GET() {
 // CANONICAL modes/_profile.md (single source of truth) so the CLI/TUI see it too
 // — never a web-only memory store.
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let b: { fact?: string };
   try {
     b = await req.json();

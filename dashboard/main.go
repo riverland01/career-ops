@@ -372,6 +372,10 @@ func main() {
 	}
 
 	careerOpsPath := *pathFlag
+	if _, err := data.ValidateWorkspace(careerOpsPath); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: career-ops workspace: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Load applications
 	apps := data.ParseApplications(careerOpsPath)

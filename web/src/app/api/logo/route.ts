@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { webStateRoot } from "@/lib/career-ops";
 import { companyDomain } from "@/lib/company";
 import { companyCacheKey } from "@/lib/core/logo-cache-key.mjs";
 
@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 const DOMAIN_RE = /^[a-z0-9.-]{1,253}\.[a-z]{2,}$/i;
 
 function cacheDir(): string {
-  return path.join(careerOpsRoot(), ".career-ops-web", "logo-cache");
+  return path.join(webStateRoot(), ".career-ops-web", "logo-cache");
 }
 
 /** Plausible domains for a company name, cheapest/likeliest first.

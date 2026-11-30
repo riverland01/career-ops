@@ -18,6 +18,7 @@
  *   3. Free API key: https://openrouter.ai
  */
 
+import { requireStandaloneDataRoot } from './lib/live-data-handoff.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -840,6 +841,9 @@ async function cmdApply(ref, ctx) {
 // module can be imported (e.g. by test-all.mjs) without executing a command.
 const invokedDirectly = isMainModule(import.meta.url);
 const [,, command, ...args] = invokedDirectly ? process.argv : [];
+if (invokedDirectly && ['scan', 'evaluate', 'eval', 'pipeline'].includes(command)) {
+  requireStandaloneDataRoot(DATA_ROOT, 'openrouter-runner.mjs');
+}
 if (invokedDirectly) loadEnvFile();
 const ctx = invokedDirectly ? loadContext() : null;
 

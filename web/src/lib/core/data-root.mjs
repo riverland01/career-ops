@@ -2,6 +2,26 @@
 // tests/lib/data-root.test.mjs can import it directly under Node. Import it with
 // the .mjs extension included.
 
+const WORKSPACE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+/** Match the core's pinned-workspace check while keeping the checkout explicit. */
+export function validateDataRootPin(coreRoot, dataRoot, readPlainFile, env, join) {
+  const pin = env.CAREER_OPS_LIVE_WORKSPACE?.trim()
+    || readPlainFile(join(coreRoot, ".career-ops-workspace"))?.trim();
+  if (pin == null) return dataRoot;
+  if (!WORKSPACE_ID.test(pin)) throw new Error("The live workspace pin must contain a valid workspace ID.");
+  let marker;
+  try {
+    marker = JSON.parse(readPlainFile(join(dataRoot, ".career-ops-live.json")));
+  } catch (error) {
+    throw new Error("Cannot verify the pinned live workspace", { cause: error });
+  }
+  if (![1, 2].includes(marker?.version) || marker.workspaceId !== pin) {
+    throw new Error("The resolved data root is not the expected live workspace");
+  }
+  return dataRoot;
+}
+
 /**
  * Resolve the career-ops data root, matching the core's `path-resolver.mjs`
  * EXACTLY.

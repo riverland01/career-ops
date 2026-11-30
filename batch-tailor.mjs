@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { requireStandaloneDataRoot } from './lib/live-data-handoff.mjs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
 import { readFileSync, existsSync, readdirSync } from 'fs';
 import { resolve, join } from 'path';
 import { flagValue, hasFlag, validateFlags } from './lib/cli-flags.mjs';
@@ -37,6 +39,8 @@ const args = process.argv.slice(2);
 // runs. This script has nothing more specific to say about a missing operand
 // than the shared message, which is exactly when opting in is right.
 validateFlags(args, ['--min-score', '--help', '-h'], USAGE, { valueFlags: ['--min-score'], requireOperand: true });
+
+requireStandaloneDataRoot(getCareerOpsRoot(), 'batch-tailor.mjs');
 
 let minScore = 4.0;
 if (hasFlag(args, '--min-score')) {

@@ -1,6 +1,6 @@
 import path from "node:path";
 import * as yaml from "js-yaml";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { rejectDirectLiveWebWrite, careerOpsRoot } from "@/lib/career-ops";
 import { atomicWriteWithBackup } from "@/lib/core/safe-write";
 import { loadPortalsDocument, mergePortalFilters, PortalsConfigError } from "@/lib/portals-config.mjs";
 
@@ -14,6 +14,8 @@ export const dynamic = "force-dynamic";
 // (setProfile/setPortals). This loads the first home scan after role confirmation.
 
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let body: { roles?: string[]; location?: string[] };
   try {
     body = (await req.json()) as { roles?: string[]; location?: string[] };

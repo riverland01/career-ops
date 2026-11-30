@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveCli } from "@/lib/clis";
-import { careerOpsRoot } from "@/lib/career-ops";
+import { rejectDirectLiveWebWrite, careerOpsRoot } from "@/lib/career-ops";
 import { CAPS } from "@/lib/worker-capabilities.mjs";
 import { scopeFrom } from "@/lib/claude-invocation.mjs";
 import { fencingReport } from "@/lib/cli-fencing.mjs";
@@ -66,6 +66,8 @@ const TEXT_SRC = (t: string) => `SOURCE (the user's CV, pasted as text — conve
 const FILE_SRC = (p: string) => `SOURCE: the user's CV is the file at this local path — READ it with your file/Read tool, then convert it:\n${p}`;
 
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   const ctype = req.headers.get("content-type") || "";
   let cliId = "";
   let promptSource = "";

@@ -16,6 +16,7 @@
  *   OPENAI_MODEL (or --model)   — the model id
  */
 
+import { requireStandaloneDataRoot } from './lib/live-data-handoff.mjs';
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { fileURLToPath } from 'url';
@@ -103,6 +104,8 @@ if (!jdPath || !reportPath) {
   console.error('❌  Both --jd and --report are required. Run with --help for usage.');
   process.exit(1);
 }
+
+requireStandaloneDataRoot(DATA_ROOT, 'openai-tailor.mjs');
 
 if (!existsSync(jdPath)) {
   console.error(`❌  JD file not found: ${jdPath}`);

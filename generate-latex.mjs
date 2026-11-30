@@ -17,6 +17,8 @@ import { readFile, writeFile, stat, copyFile, rm } from 'fs/promises';
 import { resolve, basename, dirname, join } from 'path';
 import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync } from 'fs';
+import { getCareerOpsRoot } from './path-resolver.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 
 const MIN_SECTIONS = 4;
@@ -165,6 +167,15 @@ export async function compileLatexFile(absPath, content, outputPath, compileOnly
   const defaultPdf = join(texDir, `${texBase}.pdf`);
   const targetPdf = outputPath ? resolve(outputPath) : defaultPdf;
 
+  const release = acquireLiveDataWriteLease(getCareerOpsRoot(), { targets: [absPath, targetPdf] });
+  try {
+    return await compileLatexOutput(engine, absPath, content, texDir, texBase, targetPdf, report);
+  } finally {
+    release();
+  }
+}
+
+async function compileLatexOutput(engine, absPath, content, texDir, texBase, targetPdf, report) {
   const targetDir = dirname(targetPdf);
   if (!existsSync(targetDir)) {
     mkdirSync(targetDir, { recursive: true });

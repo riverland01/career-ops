@@ -1,15 +1,22 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 import { getCareerOpsRoot, resolveTrackerPath } from './path-resolver.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import {
-  assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
+  activateDirectLiveData, assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
   liveDataStatus, prepareLiveDataHandoff, reclaimLiveDataHandoff, resumeLiveDataHandoff,
+  requireStandaloneDataRoot,
 } from './lib/live-data-handoff.mjs';
 
 const USAGE = [
   'Usage: node live-data-handoff.mjs status',
   '       node live-data-handoff.mjs check [--target FILE]...',
+  '       node live-data-handoff.mjs activate-direct --workspace <exact-workspace-id> --confirm',
+  '       node live-data-handoff.mjs check-standalone [--checkout-only]',
+  '',
+  'Legacy commands for version 1 workspaces:',
   '       node live-data-handoff.mjs init --host windows --peer mac',
   '       node live-data-handoff.mjs enroll --host mac',
   '       node live-data-handoff.mjs prepare --to mac',
@@ -27,6 +34,8 @@ const USAGE = [
 const ACTIONS = {
   status: [liveDataStatus, {}],
   check: [checkWrite, { target: { type: 'string', multiple: true } }],
+  'activate-direct': [activateDirectLiveData, { workspace: { type: 'string' }, confirm: { type: 'boolean' } }],
+  'check-standalone': [checkStandalone, { 'checkout-only': { type: 'boolean' } }],
   init: [initializeLiveDataHandoff, { host: { type: 'string' }, peer: { type: 'string' } }],
   enroll: [enrollLiveDataHandoff, { host: { type: 'string' } }],
   prepare: [prepareLiveDataHandoff, { to: { type: 'string' } }],
@@ -37,6 +46,14 @@ const ACTIONS = {
 
 function checkWrite(root, { target }) {
   assertLiveDataWriteAllowed(root, { trackerPath: resolveTrackerPath(root), targets: target });
+  return { ok: true };
+}
+
+function checkStandalone(root, { 'checkout-only': checkoutOnly }) {
+  requireStandaloneDataRoot(root, 'The requested legacy writer');
+  if (checkoutOnly && realpathSync(root) !== realpathSync(fileURLToPath(new URL('.', import.meta.url)))) {
+    throw new Error('The requested legacy writer requires a standalone checkout with its own data.');
+  }
   return { ok: true };
 }
 

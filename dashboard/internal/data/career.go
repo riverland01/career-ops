@@ -1,9 +1,11 @@
 package data
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -15,6 +17,7 @@ import (
 )
 
 var (
+	reWorkspaceID    = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
 	reReportLink     = regexp.MustCompile(`\[(\d+)\]\(([^)]+)\)`)
 	reScoreValue     = regexp.MustCompile(`(\d+\.?\d*)/5`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*(?:Arquetipo|Archetype)(?:\s+(?:detectado|detected))?\*\*\s*\|\s*(.+)`)
@@ -80,6 +83,71 @@ func resolveTrackerPath(careerOpsPath string) string {
 		return dataPath
 	}
 	return filepath.Clean(filepath.Join(careerOpsPath, "applications.md"))
+}
+
+// ValidateWorkspace prevents a pinned launch from silently reading another root.
+// The guarded Node CLI still owns the final tracker write-admission check.
+func ValidateWorkspace(careerOpsPath string) (bool, error) {
+	pin := strings.TrimSpace(os.Getenv("CAREER_OPS_LIVE_WORKSPACE"))
+	if pin == "" {
+		content, err := os.ReadFile(filepath.Join(getRepoRoot(), ".career-ops-workspace"))
+		if err == nil {
+			pin = strings.TrimSpace(string(content))
+			if pin == "" {
+				return false, errors.New("empty career-ops workspace pin")
+			}
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	markerPath := filepath.Join(careerOpsPath, ".career-ops-live.json")
+	info, err := os.Lstat(markerPath)
+	if os.IsNotExist(err) && pin == "" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("expected a regular career-ops workspace marker")
+	}
+	content, err := os.ReadFile(markerPath)
+	if err != nil {
+		return false, err
+	}
+	var marker struct {
+		Version     int    `json:"version"`
+		WorkspaceID string `json:"workspaceId"`
+	}
+	if err := json.Unmarshal(content, &marker); err != nil {
+		return false, err
+	}
+	if (marker.Version != 1 && marker.Version != 2) ||
+		!reWorkspaceID.MatchString(marker.WorkspaceID) ||
+		(pin != "" && marker.WorkspaceID != pin) {
+		return false, errors.New("the resolved data root is not the expected live workspace")
+	}
+	return true, nil
+}
+
+func runLiveStatus(careerOpsPath string, row int, newStatus, note string) error {
+	root, err := filepath.Abs(careerOpsPath)
+	if err != nil {
+		return err
+	}
+	checkout := getRepoRoot()
+	args := []string{filepath.Join(checkout, "set-status.mjs"), "--row", strconv.Itoa(row), newStatus}
+	if note != "" {
+		args = append(args, "--note", note)
+	}
+	cmd := exec.Command("node", args...)
+	cmd.Dir = checkout
+	cmd.Env = append(os.Environ(), "CAREER_OPS_ROOT="+root)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("status update failed: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 // ParseApplications reads applications.md and returns parsed applications.
@@ -703,6 +771,13 @@ func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, 
 // whatever the Notes cell already contains. Pass an empty string to leave
 // notes unchanged.
 func UpdateApplicationStatusAndNotes(careerOpsPath string, app model.CareerApplication, newStatus, notesAppend string) (returnErr error) {
+	live, err := ValidateWorkspace(careerOpsPath)
+	if err != nil {
+		return err
+	}
+	if live {
+		return runLiveStatus(careerOpsPath, app.Number, newStatus, notesAppend)
+	}
 	filePath := filepath.Join(careerOpsPath, "applications.md")
 	if _, err := os.Stat(filePath); err != nil {
 		filePath = filepath.Join(careerOpsPath, "data", "applications.md")
@@ -710,7 +785,7 @@ func UpdateApplicationStatusAndNotes(careerOpsPath string, app model.CareerAppli
 			return err
 		}
 	}
-	filePath, err := canonicalPath(filePath)
+	filePath, err = canonicalPath(filePath)
 	if err != nil {
 		return fmt.Errorf("resolve tracker path: %w", err)
 	}
@@ -1113,6 +1188,13 @@ func LoadReportDiscardReasons(careerOpsPath, reportPath string) []string {
 
 // SaveAnonymousStat records an anonymized win stat to data/reported-hires.tsv.
 func SaveAnonymousStat(careerOpsPath string, role string, weeks int) error {
+	live, err := ValidateWorkspace(careerOpsPath)
+	if err != nil {
+		return err
+	}
+	if live {
+		return errors.New("anonymous stats recording requires a standalone workspace")
+	}
 	dirPath := filepath.Join(careerOpsPath, "data")
 	if err := os.MkdirAll(dirPath, 0755); err != nil {
 		return err

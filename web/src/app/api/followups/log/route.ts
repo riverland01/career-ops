@@ -1,3 +1,4 @@
+import { rejectDirectLiveWebWrite } from "@/lib/career-ops";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWrite } from "@/lib/core/safe-write";
@@ -27,6 +28,8 @@ function cell(v: unknown, max?: number): string {
 const TABLE_HEADER = "| num | appNum | date | company | role | channel | contact | notes |\n|---|---|---|---|---|---|---|---|\n";
 
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let body: {
     appNum?: string | number;
     num?: string | number; // legacy alias for appNum (old home-card payload)
@@ -109,6 +112,8 @@ export async function POST(req: Request) {
 // byte of the file (header, other rows, legacy bullets) is preserved. Legacy
 // bullets carry no num and cannot be deleted here.
 export async function DELETE(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let body: { num?: string | number };
   try {
     body = (await req.json()) as { num?: string | number };

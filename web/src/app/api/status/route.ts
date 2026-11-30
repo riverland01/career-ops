@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { careerOpsRoot, rootScript } from "@/lib/career-ops";
 import { canonicalizeStatus } from "@/lib/core/states";
 import { parseCliJson, trackerRowArg, clientErrorMessage } from "@/lib/status-cli.mjs";
@@ -74,9 +75,9 @@ function runSetStatus(args: string[]): Promise<CliResult> {
       process.execPath,
       [rootScript("set-status"), ...args],
       {
-        cwd: careerOpsRoot(),
+        cwd: path.dirname(rootScript("set-status")),
         timeout: SET_STATUS_TIMEOUT_MS,
-        env: { ...process.env, ...boundedLockWait() },
+        env: { ...process.env, CAREER_OPS_ROOT: careerOpsRoot(), ...boundedLockWait() },
       },
       (err, stdout, stderr) => {
         // execFile reports three different things through one error object: a

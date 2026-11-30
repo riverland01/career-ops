@@ -41,6 +41,7 @@ import {
 import { dirname, extname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { isMainModule } from './lib/is-main-module.mjs';
+import { acquireLiveDataWriteLease } from './lib/live-data-handoff.mjs';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { isNestedCheckout } from './lib/mjs-files.mjs';
 
@@ -314,7 +315,14 @@ function extractAll() {
 }
 
 function ensureScaffold() {
-  for (const folder of INTAKE_FOLDERS) mkdirSync(join(DOCS_DIR, folder), { recursive: true });
+  const folders = INTAKE_FOLDERS.map(folder => join(DOCS_DIR, folder)).filter(folder => !existsSync(folder));
+  if (folders.length === 0) return;
+  const release = acquireLiveDataWriteLease(DATA_ROOT, { targets: folders });
+  try {
+    for (const folder of folders) mkdirSync(folder, { recursive: true });
+  } finally {
+    release();
+  }
 }
 
 // Sentinel for `--commit --all`. The safe case ("record what the user
@@ -475,7 +483,13 @@ function main() {
       );
       process.exit(1);
     }
-    const count = commitState(result, all ? COMMIT_ALL : only);
+    const release = acquireLiveDataWriteLease(DATA_ROOT, { targets: [STATE_FILE] });
+    let count;
+    try {
+      count = commitState(result, all ? COMMIT_ALL : only);
+    } finally {
+      release();
+    }
     console.log(`Recorded ${count} source(s) as ingested → ${STATE_FILE}`);
     return;
   }

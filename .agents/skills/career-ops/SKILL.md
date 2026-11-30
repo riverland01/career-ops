@@ -18,7 +18,7 @@ career-ops is a multi-CLI job-search command center. The routing below is shared
 
 ## Project Root Resolution
 
-Derive PROJECT_ROOT from this SKILL.md by walking upward to the nearest directory containing both AGENTS.md and modes/. Use PROJECT_ROOT for scripts, built-in templates, and system mode files. Resolve DATA_ROOT with the checkout path-resolver.mjs before reading or writing user files. Use DATA_ROOT for the personal profile and mode overrides, CV and proof points, tracker, handoffs, reports, and output. Pass both roots to workers. Before any direct user-file write in a live Drive root, run node live-data-handoff.mjs check from PROJECT_ROOT. Stop shared writes if the check fails.
+Derive PROJECT_ROOT from this SKILL.md by walking upward to the nearest directory containing both AGENTS.md and modes/. Use PROJECT_ROOT for scripts, built-in templates, and system mode files. Resolve DATA_ROOT with the checkout path-resolver.mjs before reading or writing user files. Use DATA_ROOT for the personal profile and mode overrides, CV and proof points, tracker, handoffs, reports, and output. Pass both roots to workers and require them to run `node live-data-handoff.mjs check` before writing directly in a live Drive root. Run the check yourself from PROJECT_ROOT before direct edits and stop shared writes if it fails. In direct mode, let active writes and Drive sync finish before writing from the other computer.
 
 ## Invocation Notes
 

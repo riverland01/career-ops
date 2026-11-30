@@ -12,6 +12,7 @@
  *  - Inline updates of data/pipeline.md (marks [ ] as [x])
  */
 
+import { requireStandaloneDataRoot } from './lib/live-data-handoff.mjs';
 import { readFileSync, existsSync, writeFileSync, mkdirSync, readdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -334,6 +335,7 @@ ${evaluationText.replace(/---SCORE_SUMMARY---[\s\S]*?---END_SUMMARY---/, '').tri
 }
 
 async function main() {
+  requireStandaloneDataRoot(DATA_ROOT, 'batch-evaluate-gemini.mjs');
   setupEnvironment();
   loadContext();
 

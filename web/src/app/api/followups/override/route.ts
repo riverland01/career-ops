@@ -1,3 +1,4 @@
+import { rejectDirectLiveWebWrite } from "@/lib/career-ops";
 import fs from "node:fs";
 import path from "node:path";
 import { atomicWrite } from "@/lib/core/safe-write";
@@ -17,6 +18,8 @@ export const dynamic = "force-dynamic";
 const pinRe = (appNum: number) => new RegExp(`^-\\s+next\\s+#${appNum}\\s`, "i");
 
 export async function POST(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let body: { appNum?: string | number; date?: string };
   try {
     body = (await req.json()) as typeof body;
@@ -53,6 +56,8 @@ export async function POST(req: Request) {
 
 // Clear the pin for an application (the computed cadence takes over again).
 export async function DELETE(req: Request) {
+  const blocked = rejectDirectLiveWebWrite();
+  if (blocked) return blocked;
   let body: { appNum?: string | number };
   try {
     body = (await req.json()) as typeof body;

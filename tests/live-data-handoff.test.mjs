@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { rmSync } from './helpers.mjs';
 import {
-  acquireLiveDataWriteLease, assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
+  acquireLiveDataWriteLease, activateDirectLiveData, assertLiveDataWriteAllowed, enrollLiveDataHandoff, finishLiveDataHandoff, initializeLiveDataHandoff,
   isLiveDataRoot, LIVE_DATA_MARKER, LIVE_DATA_RECEIPT, liveDataStatus, prepareLiveDataHandoff, reclaimLiveDataHandoff,
   resumeLiveDataHandoff,
 } from '../lib/live-data-handoff.mjs';
@@ -81,6 +81,77 @@ test('nested live writes drain before a handoff, and new writes are denied after
   }
   assert.equal(finish().mode, 'read-only');
   assert.throws(() => acquireLiveDataWriteLease(windows, windowsState), /read-only/);
+});
+
+test('explicit direct activation admits two pinned installations without enrollment or a receipt', (t) => {
+  const { windows, mac, windowsState, macState } = fixture(t);
+  const { workspaceId } = initializeLiveDataHandoff(windows, { ...windowsState, host: 'windows', peer: 'mac' });
+  const markerBefore = readFileSync(join(windows, LIVE_DATA_MARKER), 'utf8');
+  const activate = () => activateDirectLiveData(windows, { ...windowsState, workspace: workspaceId, confirm: true });
+  syncFile(windows, mac, LIVE_DATA_MARKER);
+  assert.throws(() => assertLiveDataWriteAllowed(mac, { ...macState, workspaceId }), /read-only/);
+  assert.throws(() => activateDirectLiveData(windows, { ...windowsState, workspace: workspaceId }), /--confirm/);
+  const release = acquireLiveDataWriteLease(windows, windowsState);
+  try {
+    assert.throws(activate, /write lease/);
+    assert.equal(readFileSync(join(windows, LIVE_DATA_MARKER), 'utf8'), markerBefore);
+  } finally {
+    release();
+  }
+  assert.equal(activate().admission, 'direct');
+  assert.equal(activate().admission, 'direct');
+  assert.deepEqual(JSON.parse(readFileSync(join(windows, LIVE_DATA_MARKER), 'utf8')), { version: 2, workspaceId });
+  syncFile(windows, mac, LIVE_DATA_MARKER);
+  writeFileSync(join(mac, LIVE_DATA_RECEIPT), 'obsolete receipt');
+  assert.equal(liveDataStatus(mac, macState).mode, 'read-only');
+  assert.throws(() => acquireLiveDataWriteLease(mac, macState), /Pin the live workspace ID/);
+  assert.throws(() => prepareLiveDataHandoff(windows, { ...windowsState, to: 'mac' }), /uses direct writes/);
+
+  const tracker = [
+    '# Synthetic tracker', '',
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|',
+    '| 1 | 2026-11-30 | Fixture | Test role | 4/5 | Applied | ❌ | — | — |',
+    '',
+  ].join('\n');
+  writeFileSync(join(windows, TRACKER), tracker);
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('CAREER_OPS_')) delete env[key];
+  const run = (script, args, root, { stateDir }, extra = {}) => spawnSync(process.execPath, [script, ...args], {
+    cwd: root,
+    env: { ...env, CAREER_OPS_ROOT: root, CAREER_OPS_LIVE_STATE_DIR: stateDir,
+      CAREER_OPS_LIVE_WORKSPACE: workspaceId, ...extra },
+    encoding: 'utf8',
+  });
+  const setStatus = fileURLToPath(new URL('../set-status.mjs', import.meta.url));
+  const first = run(setStatus, ['--row', '1', 'Interview', '--json'], windows, windowsState);
+  assert.equal(first.status, 0, first.stderr || first.stdout);
+  syncFile(windows, mac, TRACKER);
+  syncFile(windows, mac, 'data/status-log.tsv');
+  const second = run(setStatus, ['--row', '1', 'Offer', '--json'], mac, macState);
+  assert.equal(second.status, 0, second.stderr || second.stdout);
+  assert.match(readFileSync(join(mac, TRACKER), 'utf8'), /\| Offer \|/);
+  assert.match(readFileSync(join(mac, 'data/status-log.tsv'), 'utf8'), /Interview\tOffer/);
+  assert.equal(existsSync(macState.stateDir), false);
+
+  const outside = run(cli, ['check', '--target', join(windows, TRACKER)], mac, macState);
+  assert.equal(outside.status, 1);
+  assert.match(outside.stderr, /outside the live data root/);
+  const override = run(cli, ['check'], mac, macState, { CAREER_OPS_TRACKER: join(windows, TRACKER) });
+  assert.equal(override.status, 1);
+  assert.match(override.stderr, /live tracker must be data\/applications.md/);
+  const localDb = run('--input-type=module', ['-e', `
+    import { liveDataLocalFilePath } from ${JSON.stringify(handoffModule)};
+    console.log(liveDataLocalFilePath(process.env.CAREER_OPS_ROOT, 'tracker.sqlite'));
+  `], mac, macState);
+  assert.equal(localDb.status, 0, localDb.stderr);
+  assert.equal(localDb.stdout.trim(), join(macState.stateDir, workspaceId + '-tracker.sqlite'));
+  if (Number(process.versions.node.split('.')[0]) >= 24) {
+    const refresh = run(trackerCli, ['sync'], mac, macState);
+    assert.equal(refresh.status, 0, refresh.stderr || refresh.stdout);
+    assert.equal(existsSync(join(macState.stateDir, workspaceId + '-applications.db')), true);
+    assert.equal(existsSync(join(mac, 'data', 'applications.db')), false);
+  }
 });
 
 test('handoff observes another process and reaps only a known dead writer', { timeout: 10_000 }, async (t) => {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import { atomicWrite } from "@/lib/core/safe-write";
-import { resolveDataRoot } from "@/lib/core/data-root.mjs";
+import { resolveDataRoot, validateDataRootPin } from "@/lib/core/data-root.mjs";
 import { parseApplications } from "@/lib/tracker-table.mjs";
 // One definition of the `{n}-RESERVED.md` convention, shared with
 // run-cli-support.mjs — see report-files.mjs for why it lives there.
@@ -14,19 +14,30 @@ import { resolvePdfIndexPath } from "@/lib/core/pdf-index";
 import { pdfIndexEntryForReport } from "@/lib/apply/cv-selection.mjs";
 
 /**
- * Resolve the career-ops "home" — the directory holding the user's sibling
- * files (cv.md, data/, reports/). In production the web/ app lives inside the
- * career-ops checkout, so the home is its parent (..). Dev overrides via
- * CAREER_OPS_ROOT to read the user's real (gitignored) data from a separate
- * checkout — see web/.env.local.
+ * The web app is launched from the checkout's web/ directory.
  */
+export function careerOpsCheckout(): string {
+  return path.resolve(process.cwd(), "..");
+}
+
+function readPlainFile(file: string): string | null {
+  try {
+    if (!fs.lstatSync(file).isFile()) throw new Error("Expected a regular career-ops metadata file.");
+    return fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+/** Resolve the user-file root, including a separate live data folder. */
 export function careerOpsRoot(): string {
   // `process.cwd()` is `<core>/web` for `next dev`/`next start`, so its parent is
   // the core checkout — the same directory `path-resolver.mjs` calls `__dirname`.
   // resolveDataRoot() needs it explicitly because relative env values and marker
   // contents resolve against it; see data-root.mjs for why that base matters.
-  const coreRoot = path.resolve(process.cwd(), "..");
-  return resolveDataRoot(
+  const coreRoot = careerOpsCheckout();
+  const dataRoot = resolveDataRoot(
     coreRoot,
     (p) => {
       try {
@@ -39,6 +50,21 @@ export function careerOpsRoot(): string {
     path.resolve,
     path.join,
   );
+  return validateDataRootPin(coreRoot, dataRoot, readPlainFile, process.env, path.join);
+}
+
+export function hasLiveWorkspace(): boolean {
+  return readPlainFile(path.join(careerOpsRoot(), ".career-ops-live.json")) !== null;
+}
+
+export function webStateRoot(): string {
+  return hasLiveWorkspace() ? careerOpsCheckout() : careerOpsRoot();
+}
+
+export function rejectDirectLiveWebWrite(): Response | undefined {
+  if (hasLiveWorkspace()) {
+    return Response.json({ error: "Use the guarded career-ops checkout for this live workspace edit." }, { status: 409 });
+  }
 }
 
 /**
@@ -50,7 +76,7 @@ export function careerOpsRoot(): string {
 export function rootScript(nameNoExt: string): string {
   // The core checkout is selected at runtime and must not be bundled into the
   // web server output when Turbopack sees this dynamic script path.
-  return path.join(/* turbopackIgnore: true */ careerOpsRoot(), `${nameNoExt}.mjs`);
+  return path.join(/* turbopackIgnore: true */ webStateRoot(), `${nameNoExt}.mjs`);
 }
 
 // Feature-detect the core's `tracker.mjs delete --num` row-delete (#1200) by probing

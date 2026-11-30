@@ -1367,6 +1367,13 @@ main() {
     exit 0
   fi
 
+  # This runner's worker prompts and batch state are checkout-relative.
+  if [[ -n "${CAREER_OPS_ROOT:-}${CAREER_OPS_DATA_DIR:-}${CAREER_OPS_LIVE_WORKSPACE:-}" ||
+        -e "$PROJECT_DIR/.career-ops-data" || -e "$PROJECT_DIR/.career-ops-workspace" ||
+        -e "$PROJECT_DIR/.career-ops-live.json" ]]; then
+    node "$PROJECT_DIR/live-data-handoff.mjs" check-standalone --checkout-only || return 1
+  fi
+
   check_prerequisites
 
   resolve_worker_model

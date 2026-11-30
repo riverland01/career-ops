@@ -29,7 +29,7 @@ export function validateCareerOpsWorkspace(dataRoot) {
   } catch (error) {
     throw new Error('Cannot verify the pinned live workspace at ' + dataRoot, { cause: error });
   }
-  if (marker?.version !== 1 || marker.workspaceId !== expected) {
+  if (![1, 2].includes(marker?.version) || marker.workspaceId !== expected) {
     throw new Error('The resolved data root is not the expected live workspace: ' + dataRoot);
   }
   return dataRoot;
